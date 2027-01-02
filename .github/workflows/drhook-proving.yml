@@ -1,4 +1,4 @@
-# The proving stage of DrHook's integration tests, started by hand.
+# The proving stage of DrHook's integration tests, started by hand, and by itself once a week.
 #
 # A new integration test carries TestCategory("Proving"). The gate (test.yml) leaves those out, and this runs them, many
 # times, on the six runners, with the debug targets on .NET 10 and on .NET 11 as the gate does. A test that passed every
@@ -6,16 +6,23 @@
 # 2026-12-21 to 2027-01-01, 34 failed in a test less than a week old.
 #
 # Some tests make a race as often as they can, to find faults in DrHook and in .NET. They keep the mark for good: what
-# they give is a count, not a yes or a no. The gate has them no more, so this is run on every commit that changes how
+# they find is rare, and shows only over many passes. The gate has them no more, so this is run on every commit that changes how
 # DrHook steps, binds and judges breakpoints, evaluates or ends a session, and before every prerelease and release. Start
 # it when no run of Build and test waits: GitHub runs a limited number of our jobs at once, and these twelve hold theirs
 # for up to an hour and a half.
 #
-# A test that fails here does not fail the run: the table in the last job's summary says how often each one passed.
-# The run fails when tests did not run at all, or were cut short by the time limit.
+# The weekly run is DrHook's regression run beside the gate (ADR-016, the gate "Continuous regression"): the same tests,
+# on the commit develop then has, early on a Sunday, when no other run waits for the runners. Its result files are kept
+# as the run's artifacts.
+#
+# The table in the last job's summary says how often each test passed, and the last job gives the run its verdict
+# (tools/count-proving-tests.cs): red when a job or a pass left no results, or when a test failed, even once. A test that
+# met a known cause which is not DrHook's to mend ended inconclusive, and is counted below the table, not as a failure.
 name: DrHook proving
 
 on:
+  schedule:
+    - cron: '17 3 * * 0'
   workflow_dispatch:
     inputs:
       passes:
@@ -51,8 +58,9 @@ jobs:
           - { name: Windows arm64, runner: windows-11-arm, file: windows-arm64 }
         targets: [10, 11]
     env:
-      PASSES: ${{ inputs.passes }}
-      FILTER: ${{ inputs.filter }}
+      # A scheduled run has no inputs: it takes what a run started by hand has as its defaults.
+      PASSES: ${{ inputs.passes || 50 }}
+      FILTER: ${{ inputs.filter || 'TestCategory=Proving' }}
       # The whole path: the test host puts a relative one beside its own file, not in the working directory.
       RESULTS: ${{ github.workspace }}/proving/${{ matrix.platform.file }}-net${{ matrix.targets }}
     steps:
@@ -74,7 +82,7 @@ jobs:
       # suite's own limit is 240 s for each test (testconfig.json).
       # The two variables are the gate's: LatestMajor moves the debug targets to .NET 11, and Linux arm64 runs .NET 10
       # without tiered compilation (finding 178; see test.yml).
-      - name: Run the proving tests ${{ inputs.passes }} times
+      - name: Run the proving tests ${{ inputs.passes || 50 }} times
         timeout-minutes: 180
         shell: bash
         env:
@@ -123,5 +131,5 @@ jobs:
         with:
           path: proving
 
-      - name: Count how often each test passed
-        run: dotnet run tools/count-proving-tests.cs -- proving ${{ inputs.passes }} 12
+      - name: Count how often each test passed, and give the verdict
+        run: dotnet run tools/count-proving-tests.cs -- proving ${{ inputs.passes || 50 }} 12

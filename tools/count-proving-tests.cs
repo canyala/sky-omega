@@ -14,9 +14,17 @@
 // A test has come through when every job has the asked number of passes of it, and no other outcome. One that a platform
 // skips has no passes there, so such a test is judged by reading the table, not by this program.
 //
+// The run's verdict is this program's exit code. The run is red when
+//   - a job left no results, or a pass left no result file: what did not run proves nothing;
+//   - a test failed, even once.
+// A test that ended inconclusive is not a failure: a platform that skips it, or a known cause that is not DrHook's to
+// mend, which the engine named and the test says in fixed words (KnownCause.Words); the list below the table shows each.
+// Every other failure fails (ADR-016, the bar for "hardened"): one failure in 600 passes of a test is what this run can
+// find and the gate on a push cannot.
+//
 // Usage:  dotnet run tools/count-proving-tests.cs -- <folder> <passes asked for> <jobs asked for>
 // Writes to the file named by GITHUB_STEP_SUMMARY when that is set, and always to its own output.
-// Exit codes: 0 the results were counted, whatever they say; 1 there are none; 2 wrong arguments.
+// Exit codes: 0 the results were counted and the run is not red; 1 there are no results; 2 wrong arguments; 3 the run is red.
 
 using System;
 using System.Collections.Generic;
@@ -90,11 +98,21 @@ foreach (var test in results.GroupBy(result => result.Test).OrderBy(group => gro
     summary.AppendLine($"| `{test.Key}` | {string.Join(" | ", cells)} | {(through ? "yes" : "no")} |");
 }
 
-if (columns.Length != jobsAsked)
-{
-    summary.AppendLine();
-    summary.AppendLine($"Only {columns.Length} of {jobsAsked} jobs left results.");
-}
+// What makes the run red. "NotExecuted" is what the result file calls a test that ended inconclusive or was skipped.
+var red = new List<string>();
+if (columns.Length != jobsAsked) red.Add($"only {columns.Length} of {jobsAsked} jobs left results");
+foreach (var job in withoutResult.GroupBy(missing => missing.Job))
+    red.Add($"{job.Key}: {job.Count()} of {asked} passes left no result file");
+foreach (var failed in results.Where(result => result.Outcome is not ("Passed" or "NotExecuted"))
+             .GroupBy(result => (result.Test, result.Job))
+             .OrderBy(group => group.Key.Test, StringComparer.Ordinal).ThenBy(group => group.Key.Job, StringComparer.Ordinal))
+    red.Add($"`{failed.Key.Test}` failed in {failed.Count()} of {asked} passes on {failed.Key.Job}");
+
+summary.AppendLine();
+summary.AppendLine(red.Count == 0
+    ? "**The run is not red:** every pass left its results, and no test failed."
+    : "**The run is red:**");
+foreach (string reason in red) summary.AppendLine($"- {reason}");
 foreach (var job in withoutResult.GroupBy(missing => missing.Job))
 {
     summary.AppendLine();
@@ -108,4 +126,4 @@ Console.Write(summary);
 string? target = Environment.GetEnvironmentVariable("GITHUB_STEP_SUMMARY");
 if (!string.IsNullOrEmpty(target))
     File.AppendAllText(target, summary.ToString());
-return 0;
+return red.Count == 0 ? 0 : 3;
