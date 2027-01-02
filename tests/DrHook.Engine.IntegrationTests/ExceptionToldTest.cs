@@ -72,6 +72,9 @@ public sealed class ExceptionToldTest
         }
         finally
         {
+            // Killed at its stop, wherever the test left it. Let go, the target would go on to its crash, and macOS puts up a window
+            // and writes a report for each (as on 2027-01-02, for every run of this test before it did so).
+            await tools.Kill("the target is held before an exception that nothing catches, and is not to go on to its crash");
             supervisor.Dispose();
             try { Process.GetProcessById(pid).Kill(entireProcessTree: true); } catch { /* already gone */ }
         }

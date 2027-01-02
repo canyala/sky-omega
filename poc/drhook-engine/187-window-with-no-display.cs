@@ -48,10 +48,10 @@ else
     }
     else { Console.WriteLine($"no exception in the reply: {launch}"); odd++; }
 
-    string end = await tools.Continue("nothing catches it: the program ends, and the reply says how");
-    JsonElement ended = JsonDocument.Parse(end).RootElement;
-    Console.WriteLine($"continue: {ended.GetProperty("stoppedReason").GetString()}, {(ended.TryGetProperty("targetExit", out JsonElement exit) ? exit.GetProperty("description").GetString() : "no targetExit")}");
-    if (ended.GetProperty("stoppedReason").GetString() != "processExited") odd++;
+    // Killed at its stop: let go, it would go on to its crash, and macOS puts up a window and writes a report for it.
+    string end = await tools.Kill("nothing catches the exception: the program is ended here, before its crash");
+    Console.WriteLine($"kill: {JsonDocument.Parse(end).RootElement.GetProperty("status").GetString()}");
+    if (!end.Contains("\"status\": \"killed\"", StringComparison.Ordinal)) odd++;
 }
 foreach (string f in new[] { journal, journal + ".1", journal + ".lock" }) try { File.Delete(f); } catch (IOException) { }
 Console.WriteLine(odd < 0 ? "RESULT not tested" : $"RESULT {odd} not as expected");

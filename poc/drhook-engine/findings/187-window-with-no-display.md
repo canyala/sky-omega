@@ -37,8 +37,11 @@ computed text was asked for, and prints 0.
     launch stopped: exception:Unhandled
     exception at the stop: { "type": "System.InvalidOperationException",
                              "message": "Avalonia.Native was not able to start the RenderTimer. Native error code is: -6661" }
-    continue: processExited, was killed by signal 6 (SIGABRT)
+    kill: killed
     RESULT 0 not as expected
+
+The probe and the test end the program at that stop with `drhook_kill`. Let go, a .NET program with an unhandled exception ends by `abort()`, and
+macOS writes a problem report and puts up a window for it. The first runs of both did let it go: eleven such reports on omega on 2027-01-02.
 
 ## Not closed
 
