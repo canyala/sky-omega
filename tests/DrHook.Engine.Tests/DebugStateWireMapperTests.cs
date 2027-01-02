@@ -15,7 +15,7 @@ public sealed class DebugStateWireMapperTests
         CapturedAt: DateTimeOffset.UnixEpoch,
         Session: new SessionInfo(4242, OwnsTarget: true, RuntimeMajor: 10, IsDetached: false, IsDisposed: false, ExecutionState.Stopped),
         Position: new ExecutionPosition(
-            new StopInfo(StopReason.Breakpoint), ExceptionTypeName: null,
+            new StopInfo(StopReason.Breakpoint), Exception: null,
             CallStack: new[]
             {
                 new FrameLocation("Acme.Worker.Run @ Worker.cs:42", "/src/Acme/Worker.cs", 42),

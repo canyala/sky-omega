@@ -18,7 +18,7 @@ public sealed class DebugStateSnapshotTests
             Session: new SessionInfo(4242, OwnsTarget: true, RuntimeMajor: 10, IsDetached: false, IsDisposed: false, ExecutionState.Stopped),
             Position: new ExecutionPosition(
                 new StopInfo(StopReason.Breakpoint),
-                ExceptionTypeName: null,
+                Exception: null,
                 CallStack: new[]
                 {
                     new FrameLocation("Acme.Worker.Run @ Worker.cs:42", "/src/Acme/Worker.cs", 42),

@@ -327,6 +327,9 @@ public sealed class DrHookTools
         "typeName='*' phase='unhandled' = break only on unhandled exceptions, as with none armed (DAP 'user-unhandled'). " +
         "The optional condition is a C# expression evaluated at each matching exception; pair with " +
         "suspend='none' and logMessage for a non-stopping exception logpoint. " +
+        "A stop at an exception, this one or an unhandled one, says which in currentState.exception: its type, the text it was made with " +
+        "and its inner exceptions, read from the exception's fields with no code of the target run; an exception whose type computes " +
+        "its Message has message: null and messageNotStored. " +
         "Returns the substrate-assigned id; pass it to drhook_break_remove to disarm, or " +
         "see drhook_break_list to inspect what's currently armed.")]
     public async Task<string> BreakException(

@@ -21,7 +21,7 @@ public static class DebugStateTextRenderer
 
         if (s.Position.Stop is { } stop)
         {
-            o.WriteLine($"  stop    : {stop}{(s.Position.ExceptionType is { } et ? $" [{et}]" : "")}");
+            o.WriteLine($"  stop    : {stop}{(s.Position.ExceptionType is { } et ? $" [{et}{(s.Position.ExceptionMessage is { } em ? $": {em}" : "")}]" : "")}");
             if (s.Position.CallStack.Length > 0) o.WriteLine($"  frame   : {s.Position.CallStack[0].Display}");
             if (s.Position.CallStack.Length > 1)
                 foreach (WireFrame f in s.Position.CallStack) o.WriteLine($"      {f.Display}");

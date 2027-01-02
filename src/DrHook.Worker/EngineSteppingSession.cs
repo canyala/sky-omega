@@ -1905,12 +1905,25 @@ public sealed class EngineSteppingSession : IDisposable
     {
         if (_session is null) return new JsonObject();
         IReadOnlyList<string> frames = _session.GetStackFrames();
-        return new JsonObject
+        JsonObject state = new()
         {
             ["thread"] = _session.StoppedThreadId, // null at a Pause, which names none
             ["topFrame"] = frames.Count > 0 ? frames[0] : "(no frame)",
             ["stack"] = new JsonArray(frames.Select(f => (JsonNode)JsonValue.Create(f)!).ToArray()),
         };
+        // Which exception, at a stop for one: without it the stop says only that something was thrown.
+        if (_lastStop is { Reason: StopReason.Exception } && _session.GetCurrentException() is { } thrown) state["exception"] = RenderException(thrown);
+        return state;
+    }
+
+    // The exception as its fields have it (DebugSession.GetCurrentException): no code of the target ran for it.
+    private static JsonObject RenderException(ExceptionInFlight exception)
+    {
+        JsonObject rendered = new() { ["type"] = exception.TypeName, ["message"] = exception.Message };
+        if (exception.Message is null) rendered["messageNotStored"] = "The exception holds no text of its own: its type computes Message when asked, and no code of the target was run to look.";
+        if (exception.Inner is { } inner) rendered["inner"] = RenderException(inner);
+        if (exception.DeeperNotRead) rendered["innerNotRead"] = $"It has an inner exception too: {ExceptionInFlight.InnerRead} below the first are read.";
+        return rendered;
     }
 
     private static string MapStopReason(StopInfo stop) => stop.Reason switch

@@ -50,15 +50,26 @@ public sealed record SessionInfo(
 /// wire instead of being flattened away at <see cref="DebugSession.GetStackFrames"/>).</summary>
 public sealed record FrameLocation(string Display, string? File, int? Line);
 
+/// <summary>The exception a thread is throwing, as its fields have it: no code of the target runs to read it.
+/// <see cref="TypeName"/> is its runtime type. <see cref="Message"/> is the text it was made with, and null when it
+/// holds none: its type then computes <c>Message</c> when asked, which is the target's code. <see cref="Inner"/> is
+/// its inner exception, read the same way; <see cref="DeeperNotRead"/> says that there is one which was not read,
+/// the chain being longer than <see cref="InnerRead"/>.</summary>
+public sealed record ExceptionInFlight(string TypeName, string? Message, ExceptionInFlight? Inner, bool DeeperNotRead = false)
+{
+    /// <summary>How many inner exceptions are read below the one in flight. A chain is as long as the target made it.</summary>
+    public const int InnerRead = 8;
+}
+
 /// <summary>Execution-position facet — where the debuggee is frozen, populated only when
 /// <see cref="SessionInfo.Execution"/> is <see cref="ExecutionState.Stopped"/>. Empty
 /// (<see cref="None"/>) while running or exited: a running debuggee has no synchronized frame to walk.
 /// <see cref="CallStack"/> is the top-frame-first list of <see cref="FrameLocation"/>
 /// (<see cref="DebugSession.GetStackFrameLocations"/>); <see cref="TopFrame"/> is the head's display form.
-/// <see cref="ExceptionTypeName"/> is set only at a <see cref="StopReason.Exception"/> stop.</summary>
+/// <see cref="Exception"/> is set only at a <see cref="StopReason.Exception"/> stop.</summary>
 public sealed record ExecutionPosition(
     StopInfo? Stop,
-    string? ExceptionTypeName,
+    ExceptionInFlight? Exception,
     IReadOnlyList<FrameLocation> CallStack,
     IReadOnlyList<LocalValue> Locals,
     IReadOnlyList<ArgumentValue> Arguments)

@@ -101,7 +101,7 @@ public static class DashboardScreen
     private static string StateText(WireSnapshot s, bool connected)
     {
         if (DebugStateTextRenderer.FormatEnd(s.Session) is { } end) return end;
-        string state = $"{s.Session.Execution}{(s.Position.Stop is { } stop ? $": {stop}" : "")}{(s.Position.ExceptionType is { } et ? $" [{et}]" : "")}";
+        string state = $"{s.Session.Execution}{(s.Position.Stop is { } stop ? $": {stop}" : "")}{(s.Position.ExceptionType is { } et ? $" [{et}{(s.Position.ExceptionMessage is { } em ? $": {em}" : "")}]" : "")}";
         return connected ? state : $"last: {state}";
     }
 

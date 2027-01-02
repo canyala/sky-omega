@@ -26,10 +26,11 @@ public static class DebugStateWireMapper
             s.Session.IsDetached, s.Session.IsDisposed, s.Session.Execution.ToString(), s.Session.Exit?.Description),
         new WirePosition(
             s.Position.Stop?.Reason.ToString(),
-            s.Position.ExceptionTypeName,
+            s.Position.Exception?.TypeName,
             s.Position.CallStack.Select(ToWire).ToArray(),
             s.Position.Locals.Select(ToWire).ToArray(),
-            s.Position.Arguments.Select(ToWire).ToArray()),
+            s.Position.Arguments.Select(ToWire).ToArray(),
+            s.Position.Exception?.Message),
         s.Breakpoints.Select(ToWire).ToArray(),
         s.ExceptionFilters.Select(f => new WireExceptionFilter(f.Info.Id, f.HitCount, f.Info.TypeName, f.Info.PhaseFilter.ToString())).ToArray(),
         new WireStreams(s.Console.Records.Count, s.Console.Dropped, s.Logs.Records.Count, s.Logs.Dropped, s.Anomalies.Anomalies.Count, s.Anomalies.Dropped));

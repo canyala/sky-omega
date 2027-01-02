@@ -59,32 +59,71 @@ internal static unsafe class ExceptionInspector
         if (pThread == 0) return Array.Empty<string>();
         nint value = Out(pThread, ThreadGetCurrentException);
         if (value == 0) return Array.Empty<string>();
+        try { return TypeChainOf(value); }
+        finally { RuntimeNavigation.Release(value); }
+    }
 
+    // The value's runtime type and its bases, nearest first. Of a null reference the runtime gives the declared type.
+    private static List<string> TypeChainOf(nint value)
+    {
         List<string> chain = new();
+        nint value2 = QueryInterface(value, IID_ICorDebugValue2);
+        if (value2 == 0) return chain;
+        nint type;
+        try { type = Out(value2, Value2GetExactType); }
+        finally { RuntimeNavigation.Release(value2); }
+
         try
         {
-            nint value2 = QueryInterface(value, IID_ICorDebugValue2);
-            if (value2 == 0) return chain;
-            nint type;
-            try { type = Out(value2, Value2GetExactType); }
-            finally { RuntimeNavigation.Release(value2); }
+            while (type != 0)
+            {
+                string? name = ValueTypeInspector.NameOfType(type);
+                if (name is not null) chain.Add(name);
 
+                nint baseType = Out(type, TypeGetBase);
+                RuntimeNavigation.Release(type);
+                type = baseType;
+            }
+        }
+        finally { if (type != 0) RuntimeNavigation.Release(type); }
+        return chain;
+    }
+
+    /// <summary>The exception in flight on <paramref name="pThread"/> with the text it was made with and its inner
+    /// exceptions, or null if there is none. Read from the fields <c>_message</c> and <c>_innerException</c> of
+    /// <c>System.Exception</c>: no code of the target runs, so a <c>Message</c> that its type computes is not in it.</summary>
+    public static ExceptionInFlight? CurrentException(nint pThread)
+    {
+        nint value = CurrentExceptionValue(pThread);
+        if (value == 0) return null;
+        try { return Read(value, ExceptionInFlight.InnerRead); }
+        finally { RuntimeNavigation.Release(value); }
+    }
+
+    private static ExceptionInFlight? Read(nint exception, int innerLeft)
+    {
+        if (Variables.ReadValue(exception).IsNull || TypeChainOf(exception) is not [string typeName, ..]) return null;
+
+        string? message = null;
+        nint text = FieldEnumerator.GetFieldValueByName(exception, "_message");
+        if (text != 0)
+        {
+            try { message = Variables.ReadValue(text).StringValue; }
+            finally { RuntimeNavigation.Release(text); }
+        }
+
+        ExceptionInFlight? inner = null;
+        bool deeperNotRead = false;
+        nint innerValue = FieldEnumerator.GetFieldValueByName(exception, "_innerException");
+        if (innerValue != 0)
+        {
             try
             {
-                while (type != 0)
-                {
-                    string? name = ValueTypeInspector.NameOfType(type);
-                    if (name is not null) chain.Add(name);
-
-                    nint baseType = Out(type, TypeGetBase);
-                    RuntimeNavigation.Release(type);
-                    type = baseType;
-                }
+                if (innerLeft > 0) inner = Read(innerValue, innerLeft - 1);
+                else deeperNotRead = !Variables.ReadValue(innerValue).IsNull;
             }
-            finally { if (type != 0) RuntimeNavigation.Release(type); }
+            finally { RuntimeNavigation.Release(innerValue); }
         }
-        finally { RuntimeNavigation.Release(value); }
-
-        return chain;
+        return new ExceptionInFlight(typeName, message, inner, deeperNotRead);
     }
 }

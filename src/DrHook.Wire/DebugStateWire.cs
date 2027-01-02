@@ -27,7 +27,7 @@ public sealed record WireSession(int Pid, bool Owned, int? RuntimeMajor, bool De
     string? Exit = null);
 
 public sealed record WirePosition(string? Stop, string? ExceptionType,
-    WireFrame[] CallStack, WireVar[] Locals, WireVar[] Arguments);
+    WireFrame[] CallStack, WireVar[] Locals, WireVar[] Arguments, string? ExceptionMessage = null);
 
 /// <summary>One call-stack frame on the wire: the <see cref="Display"/> string a text view prints
 /// ("Type.Method @ file:line" / "Type.Method" / "[external]") PLUS the structured source location —

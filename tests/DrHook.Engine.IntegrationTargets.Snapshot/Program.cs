@@ -232,6 +232,20 @@ if (args is ["names-and-text"])
     static int Shout(string whom) => whom.Length;
 }
 
+// `throws-to-tell`: the ExceptionToldTest mode. Three exceptions in turn: one made with a text and an inner exception, one whose
+// type computes its text when asked, and one that nothing catches. Before the last it says how often that text was computed:
+// a debugger that only reads leaves it at 0.
+if (args is ["throws-to-tell"])
+{
+    Console.WriteLine("throws");   // TELL_FROM_HERE
+    try { throw new InvalidOperationException("the order was not placed", new ArgumentException("no such customer")); }
+    catch (InvalidOperationException) { }
+    try { throw new ComputedTextException(); }
+    catch (ComputedTextException) { }
+    Console.WriteLine($"computed {ComputedTextException.Asked} times");
+    throw new FormatException("nothing catches this");
+}
+
 // `as-written`: the AsWrittenTest mode, whose marked lines are in Written.cs.
 if (args is ["as-written"])
 {
@@ -624,6 +638,13 @@ namespace Displays
         public event Action? Changed;
         public override string ToString() => $"{_cache}{Changed}";
     }
+}
+
+// An exception that holds no text: it computes one each time it is asked, and counts the asking.
+sealed class ComputedTextException : Exception
+{
+    public static int Asked;
+    public override string Message => $"asked {++Asked} times";
 }
 
 static class Chains

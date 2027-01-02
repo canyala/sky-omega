@@ -39,6 +39,23 @@ public sealed class DebugStateTextRendererTests
     }
 
     [Fact]
+    public void RenderSnapshot_AtAnExceptionStop_SaysWhichException_WithItsTextWhenItHasOne()
+    {
+        WireSnapshot at(string? message) => new("t",
+            new WireSession(4242, Owned: true, RuntimeMajor: 10, Detached: false, Disposed: false, Execution: "Stopped"),
+            new WirePosition("Exception", ExceptionType: "System.FormatException", CallStack: [], Locals: [], Arguments: [], ExceptionMessage: message),
+            Breakpoints: [], ExceptionFilters: [], Streams: new WireStreams(0, 0, 0, 0, 0, 0));
+        var withText = new StringWriter();
+        var withoutText = new StringWriter();
+
+        DebugStateTextRenderer.RenderSnapshot(withText, at("nothing catches this"), seq: 1, new SourceWindowReader());
+        DebugStateTextRenderer.RenderSnapshot(withoutText, at(null), seq: 2, new SourceWindowReader());
+
+        Assert.Contains("stop    : Exception [System.FormatException: nothing catches this]", withText.ToString());
+        Assert.Contains("stop    : Exception [System.FormatException]", withoutText.ToString());
+    }
+
+    [Fact]
     public void RenderDelta_PrintsAConsoleChunkAsItsLines_EachLedByItsStream()
     {
         // A console delta is what one read of the target's pipe returned: here two lines, the first ended by CR LF.

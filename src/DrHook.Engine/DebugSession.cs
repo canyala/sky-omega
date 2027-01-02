@@ -1738,6 +1738,15 @@ public sealed partial class DebugSession : IDisposable, IMemberResolver
         return ExceptionInspector.CurrentExceptionTypeName(_pump.StopThread);
     }
 
+    /// <summary>The exception in flight at the current stop: its type, the text it was made with and its inner
+    /// exceptions, or null if there is none. Read from the exception's fields, so no code of the target runs.
+    /// Meaningful at a <see cref="StopReason.Exception"/> stop. Valid only while stopped.</summary>
+    public ExceptionInFlight? GetCurrentException()
+    {
+        RefuseUnlessStopped(nameof(GetCurrentException));
+        return ExceptionInspector.CurrentException(_pump.StopThread);
+    }
+
     /// <summary>Capture one self-contained <see cref="DebugStateSnapshot"/> — the unified "snapshot" face of
     /// the ADR-012 surface-agnostic debug-state model. Promotes this session's piecemeal queryable state
     /// (lifecycle, position, breakpoints, exception filters) plus the host-composed stream tails into ONE
@@ -1789,7 +1798,7 @@ public sealed partial class DebugSession : IDisposable, IMemberResolver
         ExecutionPosition position = stopped
             ? new ExecutionPosition(
                 currentStop,
-                currentStop!.Reason == StopReason.Exception ? GetCurrentExceptionTypeName() : null,
+                currentStop!.Reason == StopReason.Exception ? GetCurrentException() : null,
                 GetStackFrameLocations(),
                 GetLocals(),
                 GetArguments())
