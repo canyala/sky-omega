@@ -42,6 +42,7 @@ matters in an ordinary debugging session. A fault of DrHook's own is mended and 
 | Two diagnostics requests that overlap silence a program's diagnostics until it is restarted ([157](../../poc/drhook-engine/findings/157-two-clients-at-once.md)) | Windows, .NET 10 and 11 | when another tool asks the same program | see the finding | `drhook_snapshot` says `notAnswering`; debugging goes on | its own requests take turns; DRHOOK.md says not to use two tools at once |
 | .NET 11 answers a trace session's open before the session is in force ([158](../../poc/drhook-engine/findings/158-a-session-answered-before-it-is-in-force.md)) | macOS arm64 7 of 4,430 sessions; Linux arm64 1,141 of 1,398 | the suite | as given | **avoided** | the monitor waits for the answer to a second request |
 | The first breakpoint after an attach is lost when a pause is sent before the attach is answered, and taking it away crashes the program ([172](../../poc/drhook-engine/findings/172-a-breakpoint-the-debugger-has-no-name-for.md)) | Windows | load: a host that drives the engine itself | 4 of 694 first rounds on omega-windows | **avoided**: `drhook_attach` sends no such pause | holds the program at the attach |
+| On macOS, .NET 10 starts and closes no process while a child it started is stopped: it takes the stopped child for an exited one, and asks the operating system again without end ([186](../../poc/drhook-engine/findings/186-a-stopped-child-holds-process-start.md)). Linux has a relative, dotnet/runtime [133736](https://github.com/dotnet/runtime/issues/133736) | macOS arm64, .NET 10.0.16; not .NET 11.0.1; not Linux | a test that held DrHook's worker with SIGSTOP, its host on .NET 10 | every time | **not met**: drhook-mcp stops no child of its own | nothing in DrHook; its tests send the signal without starting a program |
 | A native fault and `abort()` give no stop before the program dies ([104](../../poc/drhook-engine/findings/104-crash-boundary.md)) | macOS, Linux | use | always | the program's end is told with its signal, and there is no stop to look at | says how it ended; an unhandled managed exception does stop |
 
 ## Cause not known
@@ -49,11 +50,13 @@ matters in an ordinary debugging session. A fault of DrHook's own is mended and 
 | What was seen | Platform | Met by | How often | In an ordinary session |
 |---|---|---|---|---|
 | A step passes its end, or is told the breakpoint it stands at once more ([181](../../poc/drhook-engine/findings/181-a-step-passes-its-end-on-macos.md)) | macOS arm64; none on Windows arm64 or Linux arm64 | load | 1 of 134,768 of .NET's own steps, which DrHook uses there | not met. It would **mislead** for one step: the stop is real, and one statement further than asked |
+| A detach says that the program has ended, and it runs on, unharmed ([170](../../poc/drhook-engine/findings/170-a-detach-that-says-gone-of-a-running-target.md)) | Linux x64 and arm64, .NET 10 and 11; none on macOS | load, and the suite once (CI 51982235328) | 3 of 34,622 session ends with busy threads beside, 0 of 34,689 in the next such run, 0 of 28,936 without; in probe 147 on 2027-01-02, 3 of 1,200 attached sessions on zbook (in the two runs with other work beside, none in the third) and 2 of 2,400 on omega-ubuntu | not met. It costs nothing there: the detach has reached the program, DrHook says `GoneTargetAlive` and goes on |
 | A thread gets stuck while it passes a breakpoint ([169](../../poc/drhook-engine/findings/169-a-thread-stuck-passing-a-breakpoint.md)) | Windows arm64, GitHub's runner | load: a step over a recursion 400 deep | 1 of 226 and 3 of 648 steps | not met. It may be the fault of finding 180, which is read and told now; that is not shown |
 | A step told no end in 20 s | Windows arm64, .NET 10 | load: proving run 53245722107 | once; none in 39,960 steps of probe 185 | not met |
 | A program's end was not told within 20 s | Windows arm64 | the suite: Build and test 53264938184 | once | not met. The test says more since `e049f9d0` |
 | The test host's own process died with exit 139 | Linux arm64 | the suite: Build and test 53130747648 | once; not reproduced on omega-ubuntu | not met. Through drhook-mcp it would be a lost worker, which is discarded |
 | `GcMonitorTest` met its limit | Windows arm64 | the suite: Build and test 53178101893 | once | not met |
+| A launch whose first target is frozen did not return: `ALaunchThatIsNotAnswered_IsMadeOnceMore_AndTheFirstTargetIsEnded` met its 240 s limit. No stack: the hang recorder's two records were taken before it, and it records for the whole run since | Linux x64 | the suite: Build and test 53316868158 | once | not met. The test drives the engine in its own process; through drhook-mcp the supervisor discards a worker whose debugger work passes 30 s |
 | A session's end during a flood of exceptions did not return ([123](../../poc/drhook-engine/findings/123-dispose-in-the-flood.md)) | Linux x64, GitHub's runner | the suite | twice in about 29 runs in November; none in 2,840 attempts since | not met |
 | The runtime never finished suspending a thread in a tight loop, and the process stood still ([139](../../poc/drhook-engine/findings/139-suspension-never-completes.md)) | macOS arm64, .NET 10.0.16 | the unit tests | once | not met |
 | A caught exception costs about a second under a session when the program is started through its own executable ([124](../../poc/drhook-engine/findings/124-exception-flood-pace.md)) | macOS x64, GitHub's runner | the suite | every run there | not met on a machine of ours |
@@ -64,9 +67,9 @@ matters in an ordinary debugging session. A fault of DrHook's own is mended and 
 
 - **Of .NET's faults, one is met in ordinary use and ends the work:** the death of a .NET 10 program on Linux arm64.
   Microsoft has it, and .NET 11 has not shown it.
-- **Windows arm64 has the most:** four of the eleven rows without a cause, and two of .NET's that are with Microsoft.
+- **Windows arm64 has the most:** four of the thirteen rows without a cause, and two of .NET's that are with Microsoft.
   GitHub's runner shows more of them than omega-windows does.
-- **Most rows were provoked.** Of the eleven without a cause, one was met in use, and that one once.
+- **Most rows were provoked.** Of the thirteen without a cause, one was met in use, and that one once.
 
 ## Keeping it
 
