@@ -1582,9 +1582,11 @@ hold.
 
 A gate **holds**, holds **partly** (there is evidence for a part of it, and the gap is named) or is **open** (there is
 no evidence). A gate whose test is inconclusive on one platform holds partly. The reading of 2026-12-23 counted such
-gates as holding and came to 8, 3 and 2; this one comes to 6, 6 and 1, and no ground was lost between them.
+gates as holding and came to 8, 3 and 2; the first reading by this bar came to 6, 6 and 1, and no ground was lost
+between them. The table below has 8, 5 and 0.
 
-The states are read from this ADR, the integration tests, the findings and the gate runs. Nothing was run for them.
+The states are read from this ADR, the integration tests, the findings and the gate runs, and from the tests and
+measurements of 2027-01-02 that the rows name.
 
 | Gate | Its check | Stands 2027-01-02 | Evidence, and what is missing |
 |------|-----------|-------------------|-------------------------------|
@@ -1592,20 +1594,45 @@ The states are read from this ADR, the integration tests, the findings and the g
 | Cooperative shutdown | `SessionEndTest`'s cases on all six runners, a refusal and a timeout each reported by name | holds | `SessionEndTest`; Windows' exit request (6.4). An attached Windows target has no exit request, as 6.4 says |
 | Ordinary ends | a list, kept here, of every place the code sends a terminating signal: each belongs to `drhook_kill` or to a declared contract. Read again when a session's end changes | holds | the list below, read from the code on 2027-01-02; `Stop_OfALaunchedTargetThatRefusesToExit_LeavesItRunning_AndKillEndsIt` |
 | Extraordinary termination | a test for each such end (a kill, a stack overflow, `FailFast`, a native fault, `abort()`, a kill from outside at a stop): the reply names the consequence, and the next session works | holds | `ExceptionStopDefaultTest`, `EndedTargetTest`, `FrozenTargetTest`, `drhook_kill`'s `killedWhile`; [finding 104](../../../poc/drhook-engine/findings/104-crash-boundary.md) |
-| Native deadlock | a fault run: the worker is frozen during each kind of tool call, and every call returns within its stated limit; on all six platforms | partly | the supervisor's limits; `AWorkerThatStopsAnswering_IsDiscarded_ItsOwnedTargetIsEnded_AndAFreshSessionWorks`; a thread at no instruction is read and told ([finding 180](../../../poc/drhook-engine/findings/180-a-target-that-does-not-halt-for-an-evaluation.md)). Missing: that test is inconclusive on Windows; only one kind of call is frozen; native requests inside the engine that wait for the target without a limit |
-| Worker recovery | the same run: a fresh session works after the discard, and the reply has the lost target's last known state, when it was observed and how certain it is; on all six | partly | the same test, `JournalTest`, `FrozenTargetTest`. Missing: Windows |
+| Native deadlock | a fault run: the worker is frozen during each kind of tool call, and every call returns within its stated limit; on all six platforms | partly | the supervisor's limits; a worker frozen at a continue, a step, a look at variables and a stop is discarded and the call is answered: `AWorkerThatStopsAnswering_IsDiscarded_ItsOwnedTargetIsEnded_AndAFreshSessionWorks` and `ACallToAWorkerThatStoppedAnswering_IsAnsweredWithTheDiscard_AndAFreshSessionWorks`, 60 of 60 cases on macOS arm64, 60 of 60 on Linux arm64, 80 of 80 on Windows arm64; a thread at no instruction is read and told ([finding 180](../../../poc/drhook-engine/findings/180-a-target-that-does-not-halt-for-an-evaluation.md)). Missing: the six runners, where these tests have not run; a worker frozen inside a launch; a test of the 30 s limit on debugger work, which the engine's own limits have kept from being reached (`FrozenTargetTest`) |
+| Worker recovery | the same run: a fresh session works after the discard, and the reply has the lost target's last known state, when it was observed and how certain it is; on all six | partly | the same tests and counts, `JournalTest`, `FrozenTargetTest`. On Windows a debugged program ends with its debugger, and the reply says that DrHook did not end it. Missing: the six runners |
 | Target preservation | after a detach, and after a discarded worker, the attached program still does its work; on all six | holds, with the Windows limits this gate names | `BorrowedIdleDetachTest`, `AttachDisposeTest`, `DetachingFromAnAttachedTargetThatIsFrozen_Ends_AndSaysWhatBecomesOfIt` |
 | State correctness | probe 145, every tool in every session state, clean on every platform before each release | holds | [finding 145](../../../poc/drhook-engine/findings/145-every-tool-in-every-state.md) on three systems with .NET 10 and 11; `EndedTargetTest`; `AnswersTest` |
-| Scenarios | a test for each scenario that reaches the end its row names, on each platform claimed for it | partly | tests for a probe, a failing test (MTP and VSTest), an attach, a hang (`HangTest`, and live from start to finish on 2026-12-23) and a crash. Missing: a program with a window from start to finish (probe 88 and the visual capture cover parts); a server or a service (probe 112, no test); hunting an intermittent failure, ADR-015 not being built |
-| Resource stability | budgets in numbers, stated here; probe 147 fails when one is passed, or when a level still grows between session 400 and session 1,000 | partly | finding 147: threads and handles level off by 400 sessions on three systems. Missing: the budgets; whether the managed heap levels off on Linux arm64 (0.8 MB more over the last 900 sessions); x64 |
-| Cross-platform evidence | a table of the claimed capabilities against the platforms, each cell naming its test or probe; an empty cell is a capability not claimed there | partly | six runners on every push, the proving workflow's 12 jobs, probes on the runners and on four machines of ours. Missing: the table; macOS x64 and Windows x64 have runners only; probes 02 to 56 have not run on every platform; the runtime distribution claimed is Microsoft's build alone since the distribution's was advised against |
-| Continuous regression | a scheduled workflow runs the proving cases, probe 147 and the fault run, and keeps its results as files | open | the gate on every push; the proving workflow, started by hand; the job summary's count of known causes. No run of DrHook's is scheduled, and the fault run does not exist |
-| Safety | as the gate says for tests and probes. Authorization is not claimed until DrHook runs across hosts | partly | every fixed wait in the tests says what it stands for (`tools/check-test-waits.cs`); the hang watcher; Step 0's machines. Missing: authorization, which nothing needs yet |
+| Scenarios | a test for each scenario that reaches the end its row names, on each platform claimed for it | partly | tests for a probe, a failing test (MTP and VSTest), an attach, a hang (`HangTest`, and live from start to finish on 2026-12-23), a crash, and a server (`ServerScenarioTest`: launched, held at a breakpoint and ended through its own shutdown; attached, detached, serving on and shut down by its owner; 30 of 30 cases on macOS arm64, 30 of 30 on Linux arm64, 80 of 80 on Windows arm64). Missing: the six runners for the server; a program with a window from start to finish (probe 88 and the visual capture cover parts). Hunting an intermittent failure is not claimed, see below |
+| Resource stability | budgets in numbers, stated here; probe 147 fails when one is passed, or when a level still grows between session 400 and session 1,000 | holds | the budgets below; probe 147 checks them and passed with them on macOS arm64, Linux arm64 and Windows arm64, and Linux x64's three runs lie under them ([finding 147](../../../poc/drhook-engine/findings/147-many-sessions.md)). The heap on Linux arm64 did not rise in six runs. macOS x64 and Windows x64 are not claimed |
+| Cross-platform evidence | a table of the claimed capabilities against the platforms, each cell naming its test or probe; an empty cell is a capability not claimed there | partly | six runners on every push, the proving workflow's 12 jobs, probes on the runners and on four machines of ours. Missing: the table. macOS x64 and Windows x64 have runners only; the runtime distribution claimed is Microsoft's build alone since the distribution's was advised against |
+| Continuous regression | a scheduled workflow runs the proving cases, probe 147 and the fault run, and keeps its results as files | partly | the gate on every push, with its count of known causes; the proving workflow runs by itself once a week, keeps each pass's results as files and ends red when a test failed even once (`tools/count-proving-tests.cs`); the fault run is the frozen-worker tests, which are among its cases until they are proved and in the gate after. Missing: probe 147 on a schedule, which is run by hand |
+| Safety | as the gate says for tests and probes. Authorization is not claimed until DrHook runs across hosts | holds | every fixed wait in the tests says what it stands for (`tools/check-test-waits.cs`, in the gate); the hang watcher; Step 0's machines. Authorization is not claimed, see below |
+
+**Not claimed.** The bar does not cover these, and DrHook does not promise them:
+
+- Hunting an intermittent failure by many launches in one debugger process: [ADR-015](ADR-015-run-until-anomaly.md) is
+  not built, and drhook-mcp starts a worker for each session.
+- Authorization of attach, evaluation and termination: DrHook runs on one host, for the one who started it.
+- Limits for a host that drives `DebugSession` in its own process (a probe, the integration suite): the limits of a
+  tool call are the supervisor's and the worker's. Such a host waits as long as the engine does.
+- Probes 02 to 56 as evidence for a platform: they record how the engine came to be. What they showed is claimed where
+  a test of the suite shows it.
+- macOS x64 and Windows x64 beyond what their runners show: there is no machine of ours for either.
 
 **Every fault DrHook meets is mended, or named by DrHook when it happens.** A fault that is not DrHook's to mend is told
 in the reply or as an anomaly at the moment it is met, the session stays truthful, and it ends cleanly. No fault is
 silent. A test that meets such a fault ends as inconclusive with the cause named, and every other failure fails
 (decided 2027-01-01).
+
+**The budgets of drhook-mcp's process over 1,000 sessions** (measured 2026-12-23 and 2027-01-02, finding 147). A ceiling
+is the highest level read on that operating system after the first 100 sessions, plus a quarter, rounded up.
+
+| | Threads | Handles or descriptors | Resident memory | Managed heap |
+|---|---|---|---|---|
+| macOS | 24 | 135 | 215 MB | 17 MB |
+| Linux | 20 | 130 | 215 MB | 10 MB |
+| Windows | 20 | 375 | 100 MB | 1.5 MB |
+
+From session 400 to session 1,000 a level rises by no more than 4 threads, 10 handles, 30 MB of resident memory and
+1 MB of heap. No worker and no file of DrHook's is left at any reading, and a program that DrHook launched leaves no
+file of its runtime. The budgets say when drhook-mcp has changed. They are measured again when it has, and before a
+release.
 
 **Where DrHook's code ends a process** (read 2027-01-02 in `src/DrHook.Engine`, `src/DrHook.Mcp` and `src/DrHook.Worker`).
 No ordinary end of a session is among them but the exit request, which is the declared contract of 6.2 and 6.4.
