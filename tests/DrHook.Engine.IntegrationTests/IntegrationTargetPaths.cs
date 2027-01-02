@@ -113,6 +113,17 @@ internal static class IntegrationTargetPaths
     public static string FlawedTargetSource()
         => Path.Combine(TestsDir().FullName, "DrHook.Engine.IntegrationTargets.Flawed", "Program.cs");
 
+    /// <summary>Resolve the target that is a server (a Generic Host), found as <see cref="SnapshotTargetDll"/> is.</summary>
+    public static string ServerTargetDll()
+    {
+        var tfmDir = new DirectoryInfo(System.AppContext.BaseDirectory);
+        return Path.Combine(TestsDir().FullName, "DrHook.Engine.IntegrationTargets.Server", "bin", tfmDir.Parent?.Name ?? "Debug", tfmDir.Name, "DrHookServerTarget.dll");
+    }
+
+    /// <summary>Resolve the server target's <c>Program.cs</c>, scanned for its line marker.</summary>
+    public static string ServerTargetSource()
+        => Path.Combine(TestsDir().FullName, "DrHook.Engine.IntegrationTargets.Server", "Program.cs");
+
     /// <summary>Resolve the MTP target's <c>IdleTarget.cs</c> — tests scan it for the TEST_RUNNING_HERE marker and
     /// break there to know the target is running its [TestMethod].</summary>
     public static string MtpTargetSource()
