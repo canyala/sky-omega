@@ -1590,7 +1590,7 @@ The states are read from this ADR, the integration tests, the findings and the g
 |------|-----------|-------------------|-------------------------------|
 | Natural completion | probe 147: 1,000 sessions in a row on each system, each started and ended as asked, none lost | holds | `LaunchRepeatedTest`, `TargetExitTest`, `RuntimeFilesTest`; a worker for each session; [finding 147](../../../poc/drhook-engine/findings/147-many-sessions.md) on macOS, Linux and Windows arm64 |
 | Cooperative shutdown | `SessionEndTest`'s cases on all six runners, a refusal and a timeout each reported by name | holds | `SessionEndTest`; Windows' exit request (6.4). An attached Windows target has no exit request, as 6.4 says |
-| Ordinary ends | a list, kept here, of every place the code sends a terminating signal: each belongs to `drhook_kill` or to a declared contract. Read again when a session's end changes | holds, by the record of 6.2 | `Stop_OfALaunchedTargetThatRefusesToExit_LeavesItRunning_AndKillEndsIt`. Missing: the list; the code was not read for it on this date |
+| Ordinary ends | a list, kept here, of every place the code sends a terminating signal: each belongs to `drhook_kill` or to a declared contract. Read again when a session's end changes | holds | the list below, read from the code on 2027-01-02; `Stop_OfALaunchedTargetThatRefusesToExit_LeavesItRunning_AndKillEndsIt` |
 | Extraordinary termination | a test for each such end (a kill, a stack overflow, `FailFast`, a native fault, `abort()`, a kill from outside at a stop): the reply names the consequence, and the next session works | holds | `ExceptionStopDefaultTest`, `EndedTargetTest`, `FrozenTargetTest`, `drhook_kill`'s `killedWhile`; [finding 104](../../../poc/drhook-engine/findings/104-crash-boundary.md) |
 | Native deadlock | a fault run: the worker is frozen during each kind of tool call, and every call returns within its stated limit; on all six platforms | partly | the supervisor's limits; `AWorkerThatStopsAnswering_IsDiscarded_ItsOwnedTargetIsEnded_AndAFreshSessionWorks`; a thread at no instruction is read and told ([finding 180](../../../poc/drhook-engine/findings/180-a-target-that-does-not-halt-for-an-evaluation.md)). Missing: that test is inconclusive on Windows; only one kind of call is frozen; native requests inside the engine that wait for the target without a limit |
 | Worker recovery | the same run: a fresh session works after the discard, and the reply has the lost target's last known state, when it was observed and how certain it is; on all six | partly | the same test, `JournalTest`, `FrozenTargetTest`. Missing: Windows |
@@ -1606,6 +1606,22 @@ The states are read from this ADR, the integration tests, the findings and the g
 in the reply or as an anomaly at the moment it is met, the session stays truthful, and it ends cleanly. No fault is
 silent. A test that meets such a fault ends as inconclusive with the cause named, and every other failure fails
 (decided 2027-01-01).
+
+**Where DrHook's code ends a process** (read 2027-01-02 in `src/DrHook.Engine`, `src/DrHook.Mcp` and `src/DrHook.Worker`).
+No ordinary end of a session is among them but the exit request, which is the declared contract of 6.2 and 6.4.
+
+| Where | What is ended, and how | When |
+|-------|------------------------|------|
+| `DebugSession.RequestExit` | an owned target is asked to exit: SIGTERM, on Windows CTRL+BREAK to its group | the ordinary end of a launched program (6.2, 6.4). One that does not exit is left running and reported |
+| `DebugSession.Abandon` | an owned target is killed | `drhook_kill`, a deliberate act with a reason |
+| `DebugSession.KillLeftRunningTarget` | a target left running is killed, under the gate that orders it against the reap | `drhook_kill` after a stop that left it running |
+| `DebugSession.Dispose`, the debugger lost | an owned target is killed; a borrowed one is left | extraordinary: the debugging interface says to use the operating system then |
+| `DebugSession.Dispose`, an evaluation held | an owned target is killed | a program whose evaluation did not return cannot run on (ADR-020) |
+| `DebugSession.Launch`, `DbgShim`, `LinuxSpawn`, a launch that failed | the child just started is killed and reaped | no session came to own it; the reply says what it wrote |
+| `Supervisor.Discard` | the worker is killed; its owned target, when it still runs, is killed after it, and a borrowed one is left | extraordinary: a worker that stopped answering or broke the protocol (6.7) |
+| `WorkerProcess.Start`, `WorkerProcess.End` | a worker that was not ready, or that did not exit when asked, is killed: the worker alone | DrHook's own process, never a target |
+
+`ICorDebug.Terminate` ends the debugging interface and no process, and SIGCONT lets a held child run.
 
 **What the bar is for.** DrHook is to be a debugging substrate that can be trusted in the work ahead. .NET and its
 support for debugging are not ours to develop, and a program, a runtime and a CI runner each fail in ways of their own:
