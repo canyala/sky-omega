@@ -7,10 +7,15 @@
 # Linux x64, LaunchInitialBreakpoint_IsRemovableById at its 120 s limit). The CI workflow runs this beside
 # `dotnet test` on macOS and Linux. Once the host has run THRESHOLD seconds, it records native stacks of every
 # thread (sample on macOS, gdb on Linux) and managed stacks (dotnet-stack), of the host and of each debug target,
-# and records them again 3 minutes later.
+# and records them again every 3 minutes for as long as the host runs, six times at most. A test's limit is 4
+# minutes, so a test that hangs to its limit is in at least one record.
+#
+# Until 2027-01-02 there were two records, at 90 s and at 270 s. The suite then took about 5.5 minutes on a Linux
+# runner, so both fell in ordinary work, and a test that hung after them left no stack (CI 53316868158, Linux x64,
+# ALaunchThatIsNotAnswered_IsMadeOnceMore_AndTheFirstTargetIsEnded at its 240 s limit).
 #
 # Usage: watch-drhook-hang.sh <output directory> [threshold in seconds, default 90] [dotnet-stack path]
-# The suite takes 35-50 s on the macOS runners when nothing hangs.
+# A run in which nothing hangs gets the records it got before: two on a Linux runner.
 
 out=$1
 threshold=${2:-90}
@@ -34,7 +39,7 @@ record() {
 host=""
 since=0
 records=0
-while [ "$records" -lt 2 ]; do
+while [ "$records" -lt 6 ]; do
     sleep 5
     current=$(pgrep -f 'net10.0/DrHook.Engine.IntegrationTests' | head -1)
     if [ "$current" != "$host" ]; then
