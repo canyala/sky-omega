@@ -25,6 +25,12 @@ namespace DrHook.Engine.IntegrationTests;
 [TestClass]
 public sealed class WorkerTest
 {
+    [DllImport("ntdll.dll")]
+    private static extern int NtSuspendProcess(nint process);
+
+    [DllImport("libc", SetLastError = true)]
+    private static extern int kill(int pid, int signal);
+
     public TestContext TestContext { get; set; } = null!;
 
     // The worker drhook-mcp's build carries, copied beside drhook-mcp into this suite's output.
@@ -257,12 +263,12 @@ public sealed class WorkerTest
         }
     }
 
-    [TestMethod]
+    // Marked for proving while its Windows part is new (NtSuspendProcess): 40 of 40 on omega-windows, no runner has run it there yet.
+    [TestMethod, TestCategory("Proving")]
     public async Task AWorkerThatStopsAnswering_IsDiscarded_ItsOwnedTargetIsEnded_AndAFreshSessionWorks()
     {
-        // SIGSTOP stands in for a hung worker: it answers nothing, health requests included (ADR-016 6.8). Windows has
-        // no such stop for a process.
-        if (OperatingSystem.IsWindows()) Assert.Inconclusive("SIGSTOP stands in for a hung worker; Windows has none.");
+        // A worker whose every thread is held stands in for a hung one: it answers nothing, health requests included (ADR-016 6.8).
+        // SIGSTOP holds them on Unix, NtSuspendProcess on Windows.
         string targetDll = IntegrationTargetPaths.SnapshotTargetDll();
         string source = IntegrationTargetPaths.SnapshotTargetSource();
         using var supervisor = new Supervisor(WorkerDirectory, _journal);
@@ -272,11 +278,12 @@ public sealed class WorkerTest
             string launch = (await supervisor.CallAsync("drhook_launch", Launch(targetDll, source, "SNAPSHOT_HERE"), CancellationToken.None)).Result!;
             StringAssert.Contains(launch, "\"stoppedReason\": \"breakpoint\"", $"launch: {launch}");
             using (JsonDocument doc = JsonDocument.Parse(launch)) pid = doc.RootElement.GetProperty("pid").GetInt32();
-            long start = ProcessLifetime.StartOf(pid)!.Value;
+            long? start = ProcessLifetime.StartOf(pid); // null on Windows
             worker = supervisor.SessionWorkerPid!.Value;
             supervisor.DrainAnomaliesAsJson(); // only what the discard raises, below
             string workersFiles = $"*-{worker}-{ProcessLifetime.DisambiguationKeyOf(worker)}*";
-            Assert.AreEqual(3, Directory.GetFiles(Path.GetTempPath(), workersFiles).Length, "While it runs the worker has its socket and the debugger's two pipes.");
+            // On Windows the worker's socket and the debugger's pipes are named pipes, which end with their process: it has no such files.
+            Assert.AreEqual(OperatingSystem.IsWindows() ? 0 : 3, Directory.GetFiles(Path.GetTempPath(), workersFiles).Length, "While it runs the worker has its socket and the debugger's two pipes.");
 
             // No breakpoint left, so the continue waits for a stop that does not come; meanwhile the worker is stopped,
             // once it has reported the target running. It reports that when the target has run 250 ms without a stop
@@ -293,10 +300,23 @@ public sealed class WorkerTest
             string? reported = supervisor.SessionLastState;
             StringAssert.StartsWith(reported, "running", $"The worker should report the target running within 30 s of the continue; it last reported {reported ?? "nothing"}.");
             long stoppedAt = clock.ElapsedMilliseconds;
-            using (Process stop = Process.Start("kill", $"-STOP {worker}")) stop.WaitForExit();
+            if (OperatingSystem.IsWindows())
+            {
+                using Process hung = Process.GetProcessById(worker);
+                Assert.AreEqual(0, NtSuspendProcess(hung.Handle), $"NtSuspendProcess of the worker {worker} should hold its threads.");
+            }
+            else
+            {
+                // By kill(2) itself, not by a kill program: on macOS, .NET 10 starts and closes no process while a child of its own is
+                // stopped (finding 186), and the worker is this process's child. SIGSTOP is 17 on macOS and 19 on Linux.
+                Assert.AreEqual(0, kill(worker, OperatingSystem.IsMacOS() ? 17 : 19), $"SIGSTOP of the worker {worker} should hold its threads.");
+            }
 
             string discarded = (await continuing).Result!;
             TestContext.WriteLine($"discarded {clock.ElapsedMilliseconds} ms after the continue, the worker stopped at {stoppedAt} ms: {discarded}");
+            // Windows ends a debugged program with its debugger (ADR-016 6.5). So there the target can have ended by the time DrHook looks, and
+            // DrHook then ends nothing and says so; when it still ran, DrHook ended it, as on Unix, where nothing else does.
+            bool endedByDrHook;
             using (JsonDocument doc = JsonDocument.Parse(discarded))
             {
                 JsonElement root = doc.RootElement;
@@ -305,24 +325,30 @@ public sealed class WorkerTest
                 Assert.AreEqual("unknown", root.GetProperty("cause").GetString(), $"continue: {discarded}");
                 Assert.AreEqual(pid, root.GetProperty("target").GetProperty("pid").GetInt32(), $"continue: {discarded}");
                 Assert.AreEqual("ended", root.GetProperty("target").GetProperty("state").GetString(), $"continue: {discarded}");
-                Assert.IsTrue(root.GetProperty("target").GetProperty("endedByDrHook").GetBoolean(), $"continue: {discarded}");
+                endedByDrHook = root.GetProperty("target").GetProperty("endedByDrHook").GetBoolean();
+                if (!OperatingSystem.IsWindows()) Assert.IsTrue(endedByDrHook, $"continue: {discarded}");
             }
             Assert.IsTrue(Ended(worker, TimeSpan.FromSeconds(5)), $"The discarded worker {worker} should have been killed.");
             Assert.AreEqual(0, Directory.GetFiles(Path.GetTempPath(), workersFiles).Length, "None of the worker's own files is left (finding 147).");
-            Assert.AreEqual(true, ProcessLifetime.HasEnded(pid, start), $"The owned target {pid} should have been ended.");
+            if (start is long started) Assert.AreEqual(true, ProcessLifetime.HasEnded(pid, started), $"The owned target {pid} should have been ended.");
+            else Assert.IsTrue(Ended(pid, TimeSpan.FromSeconds(5)), $"The owned target {pid} should have been ended.");
 
-            // Journaled before each act (ADR-016 6.9): the discard, then the kill of its owned target.
+            // Journaled before each act (ADR-016 6.9): the discard, then the kill of its owned target when DrHook made one.
             string[] journal = File.ReadAllLines(_journal);
-            Assert.AreEqual(2, journal.Length, $"journal: {string.Join("\n", journal)}");
-            JsonNode discard = JsonNode.Parse(journal[0])!, killAfter = JsonNode.Parse(journal[1])!;
+            Assert.AreEqual(endedByDrHook ? 2 : 1, journal.Length, $"journal: {string.Join("\n", journal)}");
+            JsonNode discard = JsonNode.Parse(journal[0])!;
             Assert.AreEqual("discard", (string?)discard["entry"], journal[0]);
             Assert.AreEqual(worker, (int)discard["workerPid"]!, journal[0]);
             Assert.AreEqual("drhook_continue", (string?)discard["tool"], journal[0]);
             Assert.AreEqual(pid, (int)discard["target"]!["pid"]!, journal[0]);
-            Assert.AreEqual(start, (long)discard["target"]!["start"]!, journal[0]);
+            Assert.AreEqual(start, (long?)discard["target"]!["start"], journal[0]);
             StringAssert.StartsWith((string?)discard["target"]!["lastKnown"], "running", journal[0]);
-            Assert.AreEqual("kill after discard", (string?)killAfter["entry"], journal[1]);
-            Assert.AreEqual(pid, (int)killAfter["pid"]!, journal[1]);
+            if (endedByDrHook)
+            {
+                JsonNode killAfter = JsonNode.Parse(journal[1])!;
+                Assert.AreEqual("kill after discard", (string?)killAfter["entry"], journal[1]);
+                Assert.AreEqual(pid, (int)killAfter["pid"]!, journal[1]);
+            }
             Assert.IsNull(supervisor.SessionWorkerPid, "No worker is in session after the discard.");
             string anomalies = supervisor.DrainAnomaliesAsJson();
             StringAssert.Contains(anomalies, "\"WorkerSuspected\"", $"anomalies: {anomalies}");
@@ -330,6 +356,76 @@ public sealed class WorkerTest
             StringAssert.Contains(anomalies, "\"journal\"", $"The discard's anomaly carries its journal entry: {anomalies}");
 
             // A fresh worker's session works.
+            string again = (await supervisor.CallAsync("drhook_launch", Launch(targetDll, source, "SNAPSHOT_HERE"), CancellationToken.None)).Result!;
+            using (JsonDocument doc = JsonDocument.Parse(again))
+            {
+                Assert.AreEqual("breakpoint", doc.RootElement.GetProperty("stoppedReason").GetString(), $"launch after the discard: {again}");
+                fresh = doc.RootElement.GetProperty("pid").GetInt32();
+            }
+            Assert.AreNotEqual(worker, supervisor.SessionWorkerPid, "The session after a discard runs in a fresh worker.");
+            await supervisor.CallAsync("drhook_kill", new JsonObject { ["hypothesis"] = "end the fresh session" }, CancellationToken.None);
+        }
+        finally
+        {
+            if (worker != 0) { try { Process.GetProcessById(worker).Kill(); } catch { /* already gone */ } }
+            foreach (int p in new[] { pid, fresh })
+                if (p != 0) { try { Process.GetProcessById(p).Kill(entireProcessTree: true); } catch { /* already gone */ } }
+        }
+    }
+
+    // The discard at each kind of call (ADR-016, the gate "worker recovery"): the worker stops answering while its session stands at a
+    // breakpoint, and then a step, a look at the variables, or the session's own end is asked of it. Each is answered with the discard, the
+    // owned target is ended, and the next launch works. AWorkerThatStopsAnswering, above, is the same for a call that was already waiting.
+    [TestMethod, TestCategory("Proving")]
+    [DataRow("drhook_step_over")]
+    [DataRow("drhook_locals")]
+    [DataRow("drhook_stop")]
+    public async Task ACallToAWorkerThatStoppedAnswering_IsAnsweredWithTheDiscard_AndAFreshSessionWorks(string tool)
+    {
+        string targetDll = IntegrationTargetPaths.SnapshotTargetDll();
+        string source = IntegrationTargetPaths.SnapshotTargetSource();
+        using var supervisor = new Supervisor(WorkerDirectory, _journal);
+        int pid = 0, worker = 0, fresh = 0;
+        try
+        {
+            string launch = (await supervisor.CallAsync("drhook_launch", Launch(targetDll, source, "SNAPSHOT_HERE"), CancellationToken.None)).Result!;
+            StringAssert.Contains(launch, "\"stoppedReason\": \"breakpoint\"", $"launch: {launch}");
+            using (JsonDocument doc = JsonDocument.Parse(launch)) pid = doc.RootElement.GetProperty("pid").GetInt32();
+            long? start = ProcessLifetime.StartOf(pid); // null on Windows
+            worker = supervisor.SessionWorkerPid!.Value;
+
+            // No call is waiting: the worker is held between two calls. SIGSTOP holds its threads on Unix, NtSuspendProcess on Windows.
+            if (OperatingSystem.IsWindows())
+            {
+                using Process hung = Process.GetProcessById(worker);
+                Assert.AreEqual(0, NtSuspendProcess(hung.Handle), $"NtSuspendProcess of the worker {worker} should hold its threads.");
+            }
+            else
+            {
+                // By kill(2) itself, not by a kill program: on macOS, .NET 10 starts and closes no process while a child of its own is
+                // stopped (finding 186), and the worker is this process's child. SIGSTOP is 17 on macOS and 19 on Linux.
+                Assert.AreEqual(0, kill(worker, OperatingSystem.IsMacOS() ? 17 : 19), $"SIGSTOP of the worker {worker} should hold its threads.");
+            }
+
+            var clock = Stopwatch.StartNew();
+            string discarded = (await supervisor.CallAsync(tool, new JsonObject { ["hypothesis"] = "the worker answers nothing" }, CancellationToken.None)).Result!;
+            TestContext.WriteLine($"{tool} answered after {clock.ElapsedMilliseconds} ms: {discarded}");
+            using (JsonDocument doc = JsonDocument.Parse(discarded))
+            {
+                JsonElement root = doc.RootElement;
+                Assert.AreEqual("workerDiscarded", root.GetProperty("status").GetString(), $"{tool}: {discarded}");
+                Assert.AreEqual(tool, root.GetProperty("operation").GetString(), $"{tool}: {discarded}");
+                StringAssert.Contains(root.GetProperty("reason").GetString(), "health request", $"{tool}: {discarded}");
+                Assert.AreEqual(pid, root.GetProperty("target").GetProperty("pid").GetInt32(), $"{tool}: {discarded}");
+                Assert.AreEqual("ended", root.GetProperty("target").GetProperty("state").GetString(), $"{tool}: {discarded}");
+                // Windows ends a debugged program with its debugger (ADR-016 6.5), so only on Unix is the end always DrHook's.
+                if (!OperatingSystem.IsWindows()) Assert.IsTrue(root.GetProperty("target").GetProperty("endedByDrHook").GetBoolean(), $"{tool}: {discarded}");
+            }
+            Assert.IsTrue(Ended(worker, TimeSpan.FromSeconds(5)), $"The discarded worker {worker} should have been killed.");
+            if (start is long started) Assert.AreEqual(true, ProcessLifetime.HasEnded(pid, started), $"The owned target {pid} should have been ended.");
+            else Assert.IsTrue(Ended(pid, TimeSpan.FromSeconds(5)), $"The owned target {pid} should have been ended.");
+            Assert.IsNull(supervisor.SessionWorkerPid, "No session is open after a discard.");
+
             string again = (await supervisor.CallAsync("drhook_launch", Launch(targetDll, source, "SNAPSHOT_HERE"), CancellationToken.None)).Result!;
             using (JsonDocument doc = JsonDocument.Parse(again))
             {
