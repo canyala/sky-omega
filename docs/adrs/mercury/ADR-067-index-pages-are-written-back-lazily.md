@@ -1,28 +1,34 @@
-# ADR-067: Index Pages Are Written Back Lazily — A Mapped Store Flushes Its Log at a Commit and Its Pages at a Checkpoint, and Repairs a Page a Power Loss Tore
+# ADR-067: Every Confirmed Write Survives a Power Loss — A Commit Flushes the Log, and the Store's Files Change Only at a Checkpoint
 
 ## Status
 
 **Status:** Proposed — 2026-11-21
 
-Drafted by zbook on 2026-11-21, from the measurement of why Mercury.Tests takes up to 15 times longer on the Windows CI
-runners (limit [mercury-tests-windows-duration](../../limits/mercury-tests-windows-duration.md), Triggered the same day:
-Windows x64 stopped at its 90-minute limit in run 44918126706). Martin, the same day: "We must mind that the very
-reason for using memory mapped files is performance. If we flush too often, we behave badly?", and "we must not loose
-the ADR issue, it is very important".
+Drafted from the measurement of why Mercury.Tests takes up to 15 times longer on the Windows CI runners. Rewritten
+2027-01-02 as a proposal, once the promise below was chosen (the former Q1, answered by Martin). Tried in a scratch
+build on zbook; nothing in Mercury is changed.
 
-This text states the problem, what is measured and what the field does. It decides nothing yet: the choice of what
-Mercury promises under a power loss is Martin's (Q1).
+## The promise
+
+**Every write Mercury has confirmed survives a power loss, and the store opens whole.**
+
+- *Confirmed* means that the call returned: an insert, a delete, a batch's commit, a SPARQL Update.
+- *Whole* means that the indexes agree, the text search finds every literal it should, and the store takes writes.
+- A write that was not confirmed is there whole or not at all.
+
+The promise holds for Cognitive, Graph and Minimal stores. A bulk load keeps its own rule: one that is interrupted is
+done again. It rests on two things that the disk must give: a flush that returns has reached permanent storage, and a
+sector of 512 bytes is written whole or not at all.
 
 ## Why
 
-Mercury maps its index files so that a write goes to the page cache and returns, and the operating system writes the
-page back later: many writes to one page become one disk write. That is the reason for mapping the files.
+Mercury does not keep the promise today, and pays for it all the same.
 
-A session write (cognitive mode, not bulk load) does the opposite. Each index flushes the whole of its file after every
-page write, so every logical write waits on a device flush, and the page cache coalesces nothing. And the flushes do not
-make a power loss safe: a page torn by a power loss is still possible, and nothing repairs it.
-
-So Mercury pays the full price of synchronous I/O for its mapped files, and does not get power-loss safety for it.
+- **It is not kept.** In a simulated power loss (below), today's version was whole after 951 of 2,045 losses. In the
+  others the indexes disagreed, an index held entries twice, or the text search missed literals. ADR-058 D8 protects a
+  page from a killed process, not from a power loss: the page and its before-image go to the disk in the same flush.
+- **It is paid for.** Every change of an index page flushes that index's whole file. A batch of N quads waits for
+  4N + 4 flushes, and a single insert for 8.
 
 ## Context
 
@@ -88,8 +94,10 @@ test file.
   be on disk, in any order. With a flush after each page write, an index on disk holds every operation up to the one in
   flight; that one may be torn, a split half written, for instance. The log's records name quads, not pages, so
   replaying them does not repair a torn page.
-- **Neither is tested under a power loss.** ADR-058's recovery tests kill a process; none discards the page cache or
-  tears a write.
+- **No test loses the power.** ADR-058's recovery tests kill a process; none discards the page cache or tears a write.
+- **On macOS and Windows a flush of a mapping does not reach the disk itself.** .NET's `Flush(true)` on a file asks the
+  drive to empty its cache (`F_FULLFSYNC`, `FlushFileBuffers`); its flush of a mapped view is `msync` and
+  `FlushViewOfFile` alone (read in .NET 10's source). There, a commit can be on the disk before the text it names.
 
 ### What the field does
 
@@ -103,48 +111,146 @@ has a way to repair a page that a power loss tore (not measured in Mercury; each
 - **LMDB:** copy-on-write pages, never overwritten while live, and two meta pages; a commit flushes the new pages and
   then a meta page. There is no torn tree to repair.
 
-Mercury has the first half of that design (a commit `fsync`s the log; a checkpoint persists the pages) and lacks the
-second (a repair for a torn page). The flush per page write stands in for the missing half, and does not replace it.
+Mercury has the first half of that design: a commit flushes the log, and a checkpoint persists the pages. It lacks the
+second, a repair for a torn page.
 
-## The directions
+## Decision (proposed)
 
-| | Batch of N | One insert | Under a power loss |
-|---|---|---|---|
-| A. As now: each page write | 4N + 4 flushes | 8 | A commit is on disk when it returns; the operation in flight may be torn, with no repair |
-| B. Each index once per commit | 8 | 8 | As A, with the whole batch being applied as the window |
-| C. Pages written back lazily, flushed at a checkpoint, a torn page repaired | 1 + the atoms' | 1 + the atoms' | Every committed write survives; a torn page is repaired from the log |
-| D. As C without the repair | 1 + the atoms' | 1 + the atoms' | Any index page written since the checkpoint may be torn: rejected |
+**D1. The files change only at a checkpoint.** An index page that is changed is copied into memory first, and the copy
+is changed. Reads look for a page among the copies, then in the mapped file. So between two checkpoints the index files
+stay as the last checkpoint left them, and nothing the operating system writes back early can tear them.
 
-C is the design the field uses and the one the mapped files are for. Its repair has three known shapes (Q2): page
-images in the log (PostgreSQL, SQLite), a second copy of each page (InnoDB), or pages that are never overwritten while
-live (LMDB). B is a step that costs little and changes no promise of substance; it is not the answer to Martin's
-question, since a single insert still waits on eight flushes.
+**D2. A commit is one flush, of the log.** An insert waits for one flush, and so does a batch, whatever its size.
+
+**D3. The log holds the text.** The text of a new atom is logged in the transaction that first uses it, before the
+first record that names it. ADR-058 D6 is replaced: the atom files need no flush at a commit. Atoms are only added,
+never changed, so replaying them puts each where it was, with the same number.
+
+**D4. The log ends at the first record that is not whole.** Three rules follow:
+- An all-zero record is not whole. Today it counts as valid, and a batch whose opening record was lost is then read as
+  single confirmed writes.
+- A commit record says how many records its transaction has. A transaction with another number did not happen.
+- What an unfinished transaction left in the log is removed when the store opens. Today it can stay, and the next
+  transaction gets the same number.
+
+The checksum of a record is today an exclusive-or of its fields, which two equal changes cancel. It becomes a CRC.
+
+**D5. A checkpoint writes a second copy first.** In this order, each step flushed before the next:
+1. the atoms, and after them the header that says how many there are;
+2. one file, `checkpoint.pages`, with every changed page and a checksum over the whole;
+3. the pages, in their places;
+4. the log's checkpoint mark, and the log is cut.
+
+At an open, a second copy that is whole is put in place again, and then the log is replayed. One that is not whole is
+ignored: no page had been written yet. Doing either twice changes nothing, so a second power loss during the open does
+no harm.
+
+**D6. The search index follows the same rule.** Its additions are held in memory until the checkpoint. New lists go
+where nothing points yet, and the few bytes that make them count go through the second copy.
+
+**D7. Files are flushed through their handles.** A checkpoint writes pages with ordinary file writes and `Flush(true)`.
+The files that stay mapped for writing, the atoms and the search index, get the same flush after the mapping's own.
+
+**D8. A checkpoint is also made when 4,096 pages are held** (64 MB), besides today's 60 seconds and 16 MB of log. One
+batch that holds more writes its pages out midway, through the second copy, and leaves the log uncut.
+
+**D9. A killed process and a power loss become one case.** ADR-058 D8's before-images are no longer written. A store
+that still holds some from an older Mercury gets them put back at its first open. The flush of a file after each page
+write goes, and with it `DeferMsync` in session writes.
+
+## What was tried
+
+A scratch build at `d6cc5be1` has D1 to D6 for Cognitive and Graph stores.
+
+### The power loss
+
+The test loses the power at any flush, or just after a confirmed write. Each sector changed since its file was last
+flushed is then old or new, by chance. The store is opened from that, compared with every confirmed write, written to
+and opened again. In about four of ten losses the power is lost a second time, while the store recovers.
+
+| | Losses | Store whole |
+|---|---|---|
+| Today's version | 2,045 | 951 |
+| The trial | 2,629 | 2,629 |
+| The trial without the second copy (Graph) | 238 | 230 |
+| The trial without the count in D4 | 413 | 413 |
+
+The last row means that the test has not met the case the count is for: the log is cut, the power is lost before the cut
+reaches the disk, and the rest of an unfinished batch is back after the gap. The build needs a test that makes that case
+by hand. In an earlier run, today's version ended the process with an access violation.
+
+The order in D3 and D4's rule on all-zero records were failures in the trial first. D4's rule on what is left in the log
+comes from reading the code.
+
+### The cost (zbook, ext4 on NVMe, a store of 20,000 quads; medians, batches and checkpoints once)
+
+| | Cognitive, today | Cognitive, trial | Graph, today | Graph, trial |
+|---|---|---|---|---|
+| One insert | 6.9 ms | 2.0 ms | 4.8 ms | 1.9 ms |
+| A batch of 100 | 350 ms | 22 ms | 203 ms | 23 ms |
+| A batch of 10,000 | 34.0 s | 1.5 s | 23.7 s | 1.6 s |
+| The checkpoint after it | 19 ms | 97 ms | 32 ms | 70 ms |
+| Pages held after it | | 551 (9 MB) | | 266 (4 MB) |
+
+- **Open after a kill:** 0.9 s with the log of a batch of 10,000, both versions, on Cognitive. The log is three times
+  as large (2.3 MB for 0.8 MB), since it holds the text. By that measure a full log of 16 MB is replayed in about 6 s
+  (reckoned, not measured). A clean open takes 3 ms.
+- **Reading:** on Cognitive the same within the spread between runs. On Graph, lookups were up to a fifth slower.
+- **Most of what is left of a batch** is the work on the search index, not the disk.
+
+### Not tried
+
+Minimal stores; `Clear`, rebuild and pruning; the atoms' table growing under a power loss; a batch beyond 4,096 pages;
+macOS and Windows; a large store; a real power cut. Mercury's own test suites were not run on the trial.
+
+## How it is tested
+
+The simulated power loss becomes part of Mercury.Tests. It needs one seam, a notice before and after each flush, and no
+special disk or rights, so it runs on every platform in the ordinary suite. Each protection is taken away once, and the
+test must then fail. It can only show what its model of a disk allows. A real cut, a virtual machine stopped while it
+writes, is done by hand before the release that carries this.
+
+## Not chosen
+
+- **As now, or one flush of each index per commit:** neither repairs a torn page, so neither keeps the promise.
+- **Page images in the log** (PostgreSQL, SQLite): every page needs its image on the disk before its first change,
+  because a mapped page can be written back at any moment. That is a flush per page again.
+- **Pages never overwritten** (LMDB): no second copy, but each insert rewrites the path to the root, and the leaves'
+  links to each other would go. It is another tree, not a change to this one.
+- **The operating system's private mapping:** Windows reserves memory for the whole file, and Linux can refuse a mapping
+  larger than memory.
+
+## What it costs
+
+- A checkpoint writes each changed page twice, and takes longer than today.
+- Changed pages take memory: up to about 64 MB, and the search index's additions come on top of that.
+- A machine that loses power replays up to 60 seconds of writes at the next open, as after a killed process today.
+- It touches the core of the store: the page file, the log, the atoms, the search index and the checkpoint.
 
 ## Open
 
-- **Q1.** What Mercury promises under a power loss: today, nothing tested. The answer sets the direction.
-- **Q2.** C's repair: page images in the log, a second copy, or copy-on-write pages; with what each costs in log size,
-  write amplification and code.
-- **Q3.** The checkpoint: how often, and what flushing a checkpoint's dirty pages costs, once pages are written back
-  lazily.
-- **Q4.** The atom store's three flushes per commit (ADR-058 D6) under the same question: the atoms could be logged
-  with the records that use them.
-- **Q5.** Windows: what `FileOptions.WriteThrough` on a mapped file's handle does to `FlushViewOfFile` and to the
-  memory manager's own writeback; measured, not assumed.
-  Measured 2026-11-22 (run 45013340358, `tools/probes/runner-flush-cost`): a new page's view flush costs about 1.5
-  times as much with `WriteThrough`, on the runners' slow C: and their fast D: alike; on Linux the same. The memory
-  manager's own writeback is not measured. On Windows .NET's view flush is `FlushViewOfFile` alone, on Linux and macOS
-  `msync(MS_SYNC)`, read in .NET 10's source.
-- **Q6.** The CI runners' own flush cost, and whether Defender adds to it: measured by a workflow started by hand,
-  `.github/workflows/runner-flush-cost.yml`, with the hypotheses and their predictions in
-  [`tools/probes/runner-flush-cost`](../../../tools/probes/runner-flush-cost/README.md).
-  Measured 2026-11-22 (run 45013340358): the Windows runners keep the temporary directory on C:, where a log's commit
-  costs 3.3 to 5.0 ms and one insert 16.5 to 25.5 ms; on the x64 runner's D: and on the Linux runner 0.3 and 1.5 ms.
-  Mercury.Tests on Windows x64 took 1,749 and 2,256 s on C: and 415 s on D:. Defender is not the cost on x64, where
-  its real-time protection is off as the runner is set up; on arm64 it could not be turned off, and both runners exclude
-  C:\ and D:\ from it.
-- **Q7.** How a power loss is tested: a block device that records writes and replays them up to any point
-  (dm-log-writes, as xfstests uses), or a virtual machine's disk snapshot. Mercury has neither.
+- **Q1. Older versions.** A Mercury without this does not know the second copy. Proposed: a store that this Mercury has
+  written to says so in its schema file, and an older Mercury refuses it. To be checked against what 1.13.0 does.
+- **Q2. A new file's name.** On Linux a new file's entry in its directory needs a flush of the directory, which .NET
+  does not offer. It concerns creating a store, and the atoms' table when it grows.
+- **Q3. Readers.** A held page is freed at a checkpoint, which waits for the readers as today. That no cursor keeps a
+  page past its lock (ADR-066) is to be shown, not assumed.
+- **Q4. The statistics.** Every checkpoint reads a whole index for the query planner. On a large store that outweighs
+  everything above; it is not part of this decision.
+
+Measured before (the former Q5 and Q6): a new page's view flush costs about 1.5 times as much with
+`FileOptions.WriteThrough`, and the Windows runners' slow C: is what makes the suite slow there, not Defender (run
+45013340358, [`tools/probes/runner-flush-cost`](../../../tools/probes/runner-flush-cost/README.md)).
+
+## Steps
+
+1. The simulated power loss, written first and seen to fail on today's code.
+2. The log: the three rules of D4, the CRC and the text (D3).
+3. Held pages and the second copy, for all three profiles (D1, D5, D7, D8).
+4. The search index (D6).
+5. `Clear`, rebuild, pruning and the growth of the files, each under the simulated loss.
+6. The before-images and the flushes that are no longer needed are removed (D9).
+7. All platforms, the cost measured again, a run on copies of real stores, and the real cut.
 
 ## References
 
