@@ -78,7 +78,6 @@ internal sealed unsafe class VersionedQuadIndex : IQuadIndex
         root->PageId = 1;
         root->IsLeaf = true;
         root->EntryCount = 0;
-        root->ParentPageId = 0;
         root->NextLeaf = 0;
     }
 
@@ -251,7 +250,6 @@ internal sealed unsafe class VersionedQuadIndex : IQuadIndex
         [FieldOffset(0)] public long PageId;
         [FieldOffset(8)] public bool IsLeaf;
         [FieldOffset(9)] public short EntryCount;
-        [FieldOffset(16)] public long ParentPageId;
         [FieldOffset(24)] public long NextLeaf;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -333,6 +331,8 @@ internal sealed unsafe class VersionedQuadIndex : IQuadIndex
         {
             CreateNewRoot(pageId, result.PromotedKey, result.NewRightPageId);
         }
+
+        _file.ChangeDone();
     }
 
     private SplitResult InsertRecursive(VersionedKey key, int version, long pageId)
@@ -363,7 +363,6 @@ internal sealed unsafe class VersionedQuadIndex : IQuadIndex
         newRoot->PageId = newRootId;
         newRoot->IsLeaf = false;
         newRoot->EntryCount = 1;
-        newRoot->ParentPageId = 0;
         newRoot->NextLeaf = oldRootPageId; // leftmost child (reusing NextLeaf for internal nodes)
 
         ref var entry = ref newRoot->GetEntry(0);
@@ -371,15 +370,8 @@ internal sealed unsafe class VersionedQuadIndex : IQuadIndex
         entry.ChildOrValue = newRightPageId;
         entry.Version = 0;
 
-        var oldRoot = GetPage(oldRootPageId);
-        oldRoot->ParentPageId = newRootId;
-
-        var rightPage = GetPage(newRightPageId);
-        rightPage->ParentPageId = newRootId;
-
         _file.RootPageId = newRootId;
 
-        _file.FlushPage();
         // ADR-058: save the new root now, but not the entry count, which may include
         // entries of a transaction that has not finished applying.
         _file.SaveStructure();
@@ -402,6 +394,8 @@ internal sealed unsafe class VersionedQuadIndex : IQuadIndex
             insertPos++;
         }
 
+        _file.BeforeChange(page->PageId);
+
         // Page-full → split.
         if (page->EntryCount >= NodeDegree)
         {
@@ -421,7 +415,6 @@ internal sealed unsafe class VersionedQuadIndex : IQuadIndex
 
         page->EntryCount++;
         _file.IncrementEntryCount();
-        _file.FlushPage();
 
         return default;
     }
@@ -434,7 +427,6 @@ internal sealed unsafe class VersionedQuadIndex : IQuadIndex
         newPage->PageId = newPageId;
         newPage->IsLeaf = true;
         newPage->EntryCount = 0;
-        newPage->ParentPageId = page->ParentPageId;
         newPage->NextLeaf = page->NextLeaf;
         page->NextLeaf = newPageId;
 
@@ -459,8 +451,6 @@ internal sealed unsafe class VersionedQuadIndex : IQuadIndex
             InsertIntoLeaf(newPage, key, version);
         }
 
-        _file.FlushPage();
-
         return new SplitResult
         {
             DidSplit = true,
@@ -478,6 +468,8 @@ internal sealed unsafe class VersionedQuadIndex : IQuadIndex
             if (CompareKeys(in key, in entry.Key) < 0) break;
             insertPos++;
         }
+
+        _file.BeforeChange(page->PageId);
 
         if (page->EntryCount >= NodeDegree)
         {
@@ -497,10 +489,6 @@ internal sealed unsafe class VersionedQuadIndex : IQuadIndex
 
         page->EntryCount++;
 
-        var childPage = GetPage(rightChildPageId);
-        childPage->ParentPageId = page->PageId;
-        _file.FlushPage();
-
         return default;
     }
 
@@ -512,7 +500,6 @@ internal sealed unsafe class VersionedQuadIndex : IQuadIndex
         newPage->PageId = newPageId;
         newPage->IsLeaf = false;
         newPage->EntryCount = 0;
-        newPage->ParentPageId = page->ParentPageId;
 
         var midPoint = NodeDegree / 2;
         var promotedKey = page->GetEntry(midPoint).Key;
@@ -527,16 +514,6 @@ internal sealed unsafe class VersionedQuadIndex : IQuadIndex
         newPage->EntryCount = (short)(page->EntryCount - midPoint - 1);
         page->EntryCount = (short)midPoint;
 
-        var leftmostChild = GetPage(newPage->NextLeaf);
-        leftmostChild->ParentPageId = newPageId;
-
-        for (int i = 0; i < newPage->EntryCount; i++)
-        {
-            var childId = newPage->GetEntry(i).ChildOrValue;
-            var child = GetPage(childId);
-            child->ParentPageId = newPageId;
-        }
-
         if (CompareKeys(in key, in promotedKey) < 0)
         {
             InsertIntoInternal(page, key, rightChildPageId);
@@ -545,8 +522,6 @@ internal sealed unsafe class VersionedQuadIndex : IQuadIndex
         {
             InsertIntoInternal(newPage, key, rightChildPageId);
         }
-
-        _file.FlushPage();
 
         return new SplitResult
         {

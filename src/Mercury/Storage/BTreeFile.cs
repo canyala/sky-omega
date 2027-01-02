@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.IO.MemoryMappedFiles;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Threading;
 
@@ -56,6 +57,14 @@ namespace Canyala.Mercury.Storage;
 /// the entries a crashed process inserted after that transaction (their WAL records
 /// replay as no-ops, so they would otherwise never be counted).
 /// </para>
+/// <para>
+/// <b>A page is changed whole or not at all (ADR-058 D8):</b> an operation of a WAL-backed
+/// consumer, one insert or one removal with every split it causes, calls
+/// <see cref="BeforeChange"/> for each page before it changes it, and <see cref="ChangeDone"/>
+/// at its end. The pages as they were, their before-images, lie in the file until then. An open
+/// that finds an operation unfinished puts them back, and the replay of the log does the
+/// operation again.
+/// </para>
 /// </remarks>
 internal sealed unsafe class BTreeFile : IDisposable
 {
@@ -71,6 +80,26 @@ internal sealed unsafe class BTreeFile : IDisposable
     public const int HeaderBytes = 32;
 
     private const int CountTxIdOffset = 32;
+
+    // ADR-058 D8, in page 0 too: the first of the pages kept for before-images (0: none yet), the number of the
+    // operation, how many images it has made (0: none is under way), and the root and next page before it.
+    private const int FirstImagePageOffset = 40;
+    private const int OperationNumberOffset = 48;
+    private const int ImageCountOffset = 56;
+    private const int RootBeforeOffset = 64;
+    private const int NextPageBeforeOffset = 72;
+
+    /// <summary>
+    /// The most pages one operation changes: the leaf and the pages above it. A tree of this height holds more entries
+    /// than a file can.
+    /// </summary>
+    private const int MaxImages = 16;
+
+    /// <summary>
+    /// Where a page's image has its seal. A consumer's page begins with its page id (offset 0) and leaves these 8 bytes
+    /// unused (files written before ADR-058 D8 hold the page's parent there, which nothing read).
+    /// </summary>
+    private const int SealOffset = 16;
 
     /// <summary>
     /// One mapped part of the file: the pages from <see cref="FirstPageId"/> on, at <see cref="FirstPage"/>.
@@ -94,6 +123,10 @@ internal sealed unsafe class BTreeFile : IDisposable
     private long _entryCount;
     private long _savedEntryCount;
     private long _countTxId;
+    private long _firstImagePage;
+    private long _operationNumber;
+    private int _imageCount;
+    private long _nextPageBefore;
     private bool _deferMsync;
     private bool _disposed;
 
@@ -237,10 +270,13 @@ internal sealed unsafe class BTreeFile : IDisposable
         _accessor.Read(24, out long storedMagic);
         if (storedMagic == _magicNumber)
         {
+            _accessor.Read(CountTxIdOffset, out _countTxId);
+            _accessor.Read(FirstImagePageOffset, out _firstImagePage);
+            _accessor.Read(OperationNumberOffset, out _operationNumber);
+            PutPagesBack();
             _accessor.Read(0, out _rootPageId);
             _accessor.Read(8, out _nextPageId);
             _accessor.Read(16, out _entryCount);
-            _accessor.Read(CountTxIdOffset, out _countTxId);
             _savedEntryCount = _entryCount;
         }
         else if (storedMagic != 0)
@@ -318,6 +354,7 @@ internal sealed unsafe class BTreeFile : IDisposable
         _accessor.Write(16, _savedEntryCount);
         _accessor.Write(24, _magicNumber);
         _accessor.Write(CountTxIdOffset, _countTxId);
+        _accessor.Write(FirstImagePageOffset, _firstImagePage);
         if (_deferMsync || !msync) return;
         Flush();
     }
@@ -333,17 +370,131 @@ internal sealed unsafe class BTreeFile : IDisposable
     /// Pointers to pages allocated before stay valid. When the file cannot be lengthened or
     /// mapped, the exception leaves the file as it was: no page id is used up.
     /// </remarks>
-    public long AllocatePage()
+    public long AllocatePage() => AllocatePages(1);
+
+    /// <summary>Allocate <paramref name="count"/> pages that follow each other, as <see cref="AllocatePage"/> does one.</summary>
+    private long AllocatePages(int count)
     {
         lock (_growth)
         {
-            var pageId = _nextPageId;
-            if (pageId >= _mappedPageCount)
-                MapOneMoreExtent(upToPageId: pageId);
-            _nextPageId = pageId + 1;
+            var firstPageId = _nextPageId;
+            if (firstPageId + count > _mappedPageCount)
+                MapOneMoreExtent(upToPageId: firstPageId + count - 1);
+            _nextPageId = firstPageId + count;
             SaveStructure();
-            return pageId;
+            return firstPageId;
         }
+    }
+
+    /// <summary>
+    /// The operation under way is about to change this page: keep the page as it is, unless the operation has done so
+    /// already or allocated the page itself (ADR-058 D8). Nothing is kept with <see cref="DeferMsync"/>: a bulk load
+    /// that is killed is loaded again.
+    /// </summary>
+    public void BeforeChange(long pageId)
+    {
+        if (_deferMsync) return;
+
+        if (_imageCount == 0)
+        {
+            if (_firstImagePage == 0)
+            {
+                _firstImagePage = AllocatePages(MaxImages);
+                HeaderField(FirstImagePageOffset) = _firstImagePage;
+            }
+            _nextPageBefore = _nextPageId;
+            _accessor.Write(RootBeforeOffset, _rootPageId);
+            _accessor.Write(NextPageBeforeOffset, _nextPageId);
+        }
+        else
+        {
+            if (pageId >= _nextPageBefore) return;
+            for (int i = 0; i < _imageCount; i++)
+                if (*(long*)Image(i) == pageId) return;
+            if (_imageCount == MaxImages)
+                throw new InvalidOperationException($"One operation changes more than {MaxImages} pages of {_fileStream.Name}.");
+        }
+
+        var image = Image(_imageCount);
+        Buffer.MemoryCopy(GetPagePointer<byte>(pageId), image, PageSize, PageSize);
+        *(long*)(image + SealOffset) = Seal(image, _imageCount);
+
+        // The image counts when it is whole, and the page is changed after that.
+        _imageCount++;
+        Volatile.Write(ref HeaderField(ImageCountOffset), _imageCount);
+    }
+
+    /// <summary>
+    /// The operation is done: its before-images are not used any more, and the pages it wrote go to the disk unless
+    /// <see cref="DeferMsync"/>. An operation that changed no page ends without a write.
+    /// </summary>
+    public void ChangeDone()
+    {
+        if (_imageCount == 0) return;
+
+        _imageCount = 0;
+        Volatile.Write(ref HeaderField(ImageCountOffset), 0);
+        HeaderField(OperationNumberOffset) = ++_operationNumber;
+        FlushPage();
+    }
+
+    /// <summary>
+    /// Put back the pages that an unfinished operation had changed or was about to, and the root and next page as they
+    /// were before it (ADR-058 D8). Done again from the start when it is itself cut short: the images are let go last.
+    /// </summary>
+    /// <remarks>
+    /// After a killed process every image is whole. After a power loss the disk may hold the count and not every image:
+    /// then the seals do not fit, and the pages are left as they are.
+    /// </remarks>
+    private void PutPagesBack()
+    {
+        var images = HeaderField(ImageCountOffset);
+        if (images is < 1 or > MaxImages || _firstImagePage < 1 || _firstImagePage + images > _mappedPageCount) return;
+
+        var whole = true;
+        for (int i = 0; i < images; i++)
+            whole &= *(long*)(Image(i) + SealOffset) == Seal(Image(i), i);
+
+        if (whole)
+        {
+            for (int i = 0; i < images; i++)
+            {
+                var page = GetPagePointer<byte>(*(long*)Image(i));
+                Buffer.MemoryCopy(Image(i), page, PageSize, PageSize);
+                *(long*)(page + SealOffset) = 0;
+            }
+            HeaderField(0) = HeaderField(RootBeforeOffset);
+            HeaderField(8) = HeaderField(NextPageBeforeOffset);
+        }
+
+        Volatile.Write(ref HeaderField(ImageCountOffset), 0);
+        HeaderField(OperationNumberOffset) = ++_operationNumber;
+    }
+
+    private byte* Image(int index) => GetPagePointer<byte>(_firstImagePage + index);
+
+    private ref long HeaderField(int offset) => ref *(long*)(GetPagePointer<byte>(0) + offset);
+
+    /// <summary>
+    /// A number computed from the whole image, its place among the images, the operation, and the transaction the entry
+    /// count is saved for. An image left by another operation does not fit, nor one in a file that a Mercury without
+    /// before-images has written to since.
+    /// </summary>
+    private long Seal(byte* image, int index)
+    {
+        const ulong prime = 0x9E3779B97F4A7C15;
+        var words = (ulong*)image;
+        ulong a = (ulong)_operationNumber + 1, b = (ulong)_countTxId + 2, c = (ulong)index + 3, d = prime;
+        for (int i = 0; i < PageSize / sizeof(ulong); i += 4)
+        {
+            a = (a ^ words[i]) * prime;
+            b = (b ^ words[i + 1]) * prime;
+            c = (c ^ ((i + 2) * sizeof(ulong) == SealOffset ? 0 : words[i + 2])) * prime;     // the seal's own place
+            d = (d ^ words[i + 3]) * prime;
+        }
+        a = (a ^ BitOperations.RotateLeft(b, 17)) * prime;
+        c = (c ^ BitOperations.RotateLeft(d, 31)) * prime;
+        return (long)(a ^ BitOperations.RotateLeft(c, 47));
     }
 
     private void MapOneMoreExtent(long upToPageId)
@@ -435,6 +586,9 @@ internal sealed unsafe class BTreeFile : IDisposable
         _entryCount = 0;
         _savedEntryCount = 0;
         _countTxId = 0; // the store's WAL is cleared with it, so its TxIds start over
+        _firstImagePage = 0;
+        _imageCount = 0;
+        HeaderField(ImageCountOffset) = 0;
     }
 
     /// <summary>Persist metadata one last time, unmap every extent, close the file.</summary>

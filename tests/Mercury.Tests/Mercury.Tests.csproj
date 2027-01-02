@@ -55,6 +55,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The tests make and read the index files in whose change the crash target is killed (ADR-058 D8). -->
+    <Compile Include="..\Mercury.CrashTarget\IndexOperation.cs" Link="Storage\IndexOperation.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <None Update="xunit.runner.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>

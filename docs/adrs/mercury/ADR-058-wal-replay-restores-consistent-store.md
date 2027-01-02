@@ -4,7 +4,7 @@
 
 **Status:** Accepted — 2026-11-04
 
-Amendment D8 (an index page is changed whole or not at all) is proposed, 2027-01-02, and not built.
+Amendment D8 (an index page is changed whole or not at all) is accepted and built, 2027-01-02.
 
 Found by a scripted SIGKILL + restart repro of mercury-mcp 1.8.32 against a scratch
 store (recorded in Mercury memory as `urn:finding:mercury-crash-recovery-root-cause`,
@@ -299,7 +299,7 @@ reused atoms form an unbroken chain (the newer session wrote at least as many
 atoms as the older one had), the store looks consistent, and only outside evidence
 shows that older quads point at reassigned IDs. What a repair does is Q6.
 
-### D8. An index page is changed whole or not at all (amendment, proposed 2027-01-02)
+### D8. An index page is changed whole or not at all (amendment, accepted 2027-01-02)
 
 D4 takes for granted that replay finds trees it can insert into. A process killed while it changes a page leaves one
 that it cannot. Measured at `0d5a6644`, on throwaway stores on zbook, Cognitive and Graph alike, with kill points
@@ -325,10 +325,14 @@ tree.
 - **Which pages.** The leaf and, when it is full, its parents up to the first that has room, and the header's root and
   next page. A new page needs no image: with the header put back, it is free again. The children of a split inner page
   need none: only their `ParentPageId` changes, which nothing reads, and which this change removes.
-- **The order.** The image, then its page number, then the count; the pages are changed after that. A kill at any
-  point, also while an open puts pages back, leaves either whole pages or images to put back.
-- **The file.** The images lie in pages the index allocates at its first open for writing, and the reserved page 0 says
-  where. A file written before this has none until then. An older Mercury opens the file and ignores them.
+- **The order.** The image, which begins with its page number, then the count; the page is changed after that. A kill
+  at any point, also while an open puts pages back, leaves either whole pages or images to put back.
+- **The file.** The images lie in 16 pages the index allocates at its first change, and the reserved page 0 says where.
+  A file written before this has none until then. An older Mercury opens the file and ignores them.
+- **The seal.** Each image carries a number computed from its content, its place, the operation and the transaction the
+  entry count is saved for. An open puts pages back only when every image fits its seal. After a kill they always do.
+  They do not when a power loss left the count on the disk and not the images, or when an older Mercury has written to
+  the file since; the pages are then left as they are, as before this change.
 - **Changes of one field** (a period's end, a fact's version) are one write, and need no image.
 - **Bulk load** makes no images: a load that is killed is loaded again, as now.
 
@@ -348,10 +352,11 @@ tree.
 - *Checking every index at an open after a crash, and rebuilding what is wrong.* The time grows with the store, and a
   loss in GSPO is found and not mended.
 
-**Validation.** The crash target gets kill points at each step above, for each profile with a log. After each kill and
-reopen, a scan and a lookup of every quad agree in every index, in order, each quad once, with the exact count; the
-same after a further session. Each test fails when the image, its order or the putting back is taken away. The cost of
-one insert and of a batch is measured before and after.
+**Validation.** `IndexPageChangeTests`, for each profile with a log: an entry into a leaf with room, a split of the
+root, of a leaf, and of an inner page, and for Cognitive a removal. The crash target dies at the first write to each
+part of the file the change writes to (the part, one page of the operating system, is made read-only), and while an
+open puts pages back. After each death the index holds what it held, in order, and each entry is found; then the change
+is made again and holds too. Each test fails when the image, its order or the putting back is taken away.
 
 ## Consequences
 
@@ -551,11 +556,24 @@ Done since:
   the header says, which costs 3 ms. With it, no word was answered wrongly, and no literal was missing after 60 random
   kills, where 218 of 224 had left some missing. An open does not bring back lists that were written over before: a
   rebuild of the indexes does.
+- **A kill inside a change of an index page** (2027-01-02) is taken back at the next open (D8). Of 1,000 stores
+  killed at random moments on a memory disk, where flushes take no time, none was damaged, and 46 had been killed
+  inside a page change; without D8, 83 of 1,000 were damaged. An older Mercury and this one take turns on the
+  same store. Cost on zbook (NVMe, a store of 20,000 quads), before and after:
+
+  | | One insert, median | A batch of 10,000 |
+  |---|---|---|
+  | Cognitive | 6.3 → 6.7 ms | 24.5 → 32.2 s |
+  | Graph | 5.7 → 6.0 ms | 18.1 → 24.0 s |
+  | Minimal | 4.2 → 4.2 ms | 6.6 → 7.9 s |
+
+  Nearly all of a batch's time, before and after, is the flush of the index file after each entry. With that flush left
+  out, in a trial, the same batch takes 1.2, 0.7 and 0.5 s. Recovery after a kill does not need it: the log holds the
+  batch, and the checkpoint flushes the indexes before it shortens the log. What it is worth after a power loss is
+  ADR-067's question.
 
 Not done yet:
 
-- **A kill inside a change of an index page** leaves damage that replay does not mend.
-  It predates this ADR. D8 is the proposal for it.
 - **Power loss on Windows.** `MemoryMappedViewAccessor.Flush` there is
   `FlushViewOfFile`, which does not reach the disk without `FlushFileBuffers`. This
   holds for every mmap'd file Mercury writes, not only the atoms.

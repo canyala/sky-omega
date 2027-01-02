@@ -83,7 +83,6 @@ internal sealed unsafe class MinimalQuadIndex : IQuadIndex
         root->PageId = 1;
         root->IsLeaf = true;
         root->EntryCount = 0;
-        root->ParentPageId = 0;
         root->NextLeafOrLeftmostChild = 0;
     }
 
@@ -275,7 +274,6 @@ internal sealed unsafe class MinimalQuadIndex : IQuadIndex
         [FieldOffset(0)] public long PageId;
         [FieldOffset(8)] public bool IsLeaf;
         [FieldOffset(10)] public short EntryCount;
-        [FieldOffset(16)] public long ParentPageId;
         [FieldOffset(24)] public long NextLeafOrLeftmostChild;
     }
 
@@ -373,6 +371,8 @@ internal sealed unsafe class MinimalQuadIndex : IQuadIndex
         var result = InsertRecursive(key, pageId);
         if (result.DidSplit && pageId == _file.RootPageId)
             CreateNewRoot(pageId, result.PromotedKey, result.NewRightPageId);
+
+        _file.ChangeDone();
     }
 
     private SplitResult InsertRecursive(MinimalKey key, long pageId)
@@ -401,6 +401,8 @@ internal sealed unsafe class MinimalQuadIndex : IQuadIndex
             insertPos++;
         }
 
+        _file.BeforeChange(view.Header.PageId);
+
         if (count >= LeafDegree)
             return SplitLeafPage(view, key);
 
@@ -410,7 +412,6 @@ internal sealed unsafe class MinimalQuadIndex : IQuadIndex
         view.LeafEntry(insertPos) = new MinimalLeafEntry { Key = key, Version = 1 };
         view.Header.EntryCount = (short)(count + 1);
         _file.IncrementEntryCount();
-        _file.FlushPage();
         return default;
     }
 
@@ -424,7 +425,6 @@ internal sealed unsafe class MinimalQuadIndex : IQuadIndex
         newHeader.PageId = newPageId;
         newHeader.IsLeaf = true;
         newHeader.EntryCount = 0;
-        newHeader.ParentPageId = pageHeader.ParentPageId;
         newHeader.NextLeafOrLeftmostChild = pageHeader.NextLeafOrLeftmostChild;
         pageHeader.NextLeafOrLeftmostChild = newPageId;
 
@@ -442,7 +442,6 @@ internal sealed unsafe class MinimalQuadIndex : IQuadIndex
         else
             InsertIntoLeaf(newView, key);
 
-        _file.FlushPage();
         return new SplitResult { DidSplit = true, PromotedKey = promoted, NewRightPageId = newPageId };
     }
 
@@ -457,6 +456,8 @@ internal sealed unsafe class MinimalQuadIndex : IQuadIndex
             insertPos++;
         }
 
+        _file.BeforeChange(view.Header.PageId);
+
         if (count >= InternalDegree)
             return SplitInternalPage(view, key, rightChildPageId);
 
@@ -465,11 +466,6 @@ internal sealed unsafe class MinimalQuadIndex : IQuadIndex
 
         view.InternalEntry(insertPos) = new MinimalInternalEntry { Key = key, ChildPageId = rightChildPageId };
         view.Header.EntryCount = (short)(count + 1);
-
-        var child = GetPage(rightChildPageId);
-        child->ParentPageId = view.Header.PageId;
-
-        _file.FlushPage();
         return default;
     }
 
@@ -483,7 +479,6 @@ internal sealed unsafe class MinimalQuadIndex : IQuadIndex
         newHeader.PageId = newPageId;
         newHeader.IsLeaf = false;
         newHeader.EntryCount = 0;
-        newHeader.ParentPageId = pageHeader.ParentPageId;
 
         int mid = InternalDegree / 2;
         var promoted = page.InternalEntry(mid).Key;
@@ -496,22 +491,11 @@ internal sealed unsafe class MinimalQuadIndex : IQuadIndex
         newHeader.EntryCount = (short)(pageHeader.EntryCount - mid - 1);
         pageHeader.EntryCount = (short)mid;
 
-        var leftmost = GetPage(newHeader.NextLeafOrLeftmostChild);
-        leftmost->ParentPageId = newPageId;
-
-        for (int i = 0; i < newHeader.EntryCount; i++)
-        {
-            var childId = newView.InternalEntry(i).ChildPageId;
-            var child = GetPage(childId);
-            child->ParentPageId = newPageId;
-        }
-
         if (MinimalKey.Compare(in key, in promoted) < 0)
             InsertIntoInternal(page, key, rightChildPageId);
         else
             InsertIntoInternal(newView, key, rightChildPageId);
 
-        _file.FlushPage();
         return new SplitResult { DidSplit = true, PromotedKey = promoted, NewRightPageId = newPageId };
     }
 
@@ -524,7 +508,6 @@ internal sealed unsafe class MinimalQuadIndex : IQuadIndex
         header.PageId = newRootId;
         header.IsLeaf = false;
         header.EntryCount = 1;
-        header.ParentPageId = 0;
         header.NextLeafOrLeftmostChild = oldRootPageId;
 
         newRoot.InternalEntry(0) = new MinimalInternalEntry
@@ -533,14 +516,7 @@ internal sealed unsafe class MinimalQuadIndex : IQuadIndex
             ChildPageId = newRightPageId
         };
 
-        var oldRoot = GetPage(oldRootPageId);
-        oldRoot->ParentPageId = newRootId;
-
-        var right = GetPage(newRightPageId);
-        right->ParentPageId = newRootId;
-
         _file.RootPageId = newRootId;
-        _file.FlushPage();
         // ADR-058: save the new root now, but not the entry count, which may include
         // entries of a transaction that has not finished applying.
         _file.SaveStructure();

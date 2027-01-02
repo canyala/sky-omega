@@ -81,7 +81,6 @@ internal sealed unsafe class TemporalQuadIndex : IQuadIndex
         root->PageId = 1;
         root->IsLeaf = true;
         root->EntryCount = 0;
-        root->ParentPageId = 0;
         root->NextLeaf = 0;
     }
 
@@ -454,11 +453,12 @@ internal sealed unsafe class TemporalQuadIndex : IQuadIndex
                 if (entry.LegacyIsDeleted) continue;
                 if (entry.Key.ForgottenAt < OpenThreshold) return false;
 
+                _file.BeforeChange(pageId);
                 for (int j = i; j < page->EntryCount - 1; j++)
                     page->GetEntry(j) = page->GetEntry(j + 1);
                 page->EntryCount--;
                 _file.DecrementEntryCount();
-                _file.FlushPage();
+                _file.ChangeDone();
                 return true;
             }
             pageId = page->NextLeaf;
@@ -939,7 +939,6 @@ internal sealed unsafe class TemporalQuadIndex : IQuadIndex
         [FieldOffset(0)] public long PageId;
         [FieldOffset(8)] public bool IsLeaf;
         [FieldOffset(9)] public short EntryCount;
-        [FieldOffset(16)] public long ParentPageId;
         [FieldOffset(24)] public long NextLeaf;
         
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1089,6 +1088,8 @@ internal sealed unsafe class TemporalQuadIndex : IQuadIndex
         {
             CreateNewRoot(pageId, result.PromotedKey, result.NewRightPageId);
         }
+
+        _file.ChangeDone();
     }
 
     private SplitResult InsertRecursive(TemporalKey key, long pageId)
@@ -1122,7 +1123,6 @@ internal sealed unsafe class TemporalQuadIndex : IQuadIndex
         newRoot->PageId = newRootId;
         newRoot->IsLeaf = false;
         newRoot->EntryCount = 1;
-        newRoot->ParentPageId = 0;
         newRoot->NextLeaf = 0;
 
         // First entry points to old root (left child), key is the promoted key
@@ -1139,16 +1139,8 @@ internal sealed unsafe class TemporalQuadIndex : IQuadIndex
         // We'll encode leftmost child in the page header's NextLeaf field (repurposed for internal nodes)
         newRoot->NextLeaf = oldRootPageId; // Leftmost child pointer (reusing NextLeaf for internal nodes)
 
-        // Update parent pointers
-        var oldRoot = GetPage(oldRootPageId);
-        oldRoot->ParentPageId = newRootId;
-
-        var rightPage = GetPage(newRightPageId);
-        rightPage->ParentPageId = newRootId;
-
         _file.RootPageId = newRootId;
 
-        _file.FlushPage();
         // ADR-058: save the new root now, but not the entry count, which may include
         // entries of a transaction that has not finished applying.
         _file.SaveStructure();
@@ -1199,6 +1191,8 @@ internal sealed unsafe class TemporalQuadIndex : IQuadIndex
             }
         }
 
+        _file.BeforeChange(page->PageId);
+
         // Check if page is full - need to split
         if (page->EntryCount >= NodeDegree)
         {
@@ -1221,7 +1215,6 @@ internal sealed unsafe class TemporalQuadIndex : IQuadIndex
 
         page->EntryCount++;
         _file.IncrementEntryCount();
-        _file.FlushPage();
 
         return default; // No split
     }
@@ -1243,9 +1236,9 @@ internal sealed unsafe class TemporalQuadIndex : IQuadIndex
         if (newKey.MemorizedAt < existing.Key.ForgottenAt)
         {
             // Truncate existing entry
+            _file.BeforeChange(page->PageId);
             existing.Key.ForgottenAt = newKey.MemorizedAt;
             existing.LegacyModifiedAt = newKey.LegacyTransactionTime;
-            _file.FlushPage();
         }
     }
 
@@ -1258,7 +1251,6 @@ internal sealed unsafe class TemporalQuadIndex : IQuadIndex
         newPage->PageId = newPageId;
         newPage->IsLeaf = true;
         newPage->EntryCount = 0;
-        newPage->ParentPageId = page->ParentPageId;
         newPage->NextLeaf = page->NextLeaf;
         page->NextLeaf = newPageId;
 
@@ -1287,9 +1279,6 @@ internal sealed unsafe class TemporalQuadIndex : IQuadIndex
             InsertIntoLeaf(newPage, key);
         }
 
-        _file.FlushPage();
-        _file.FlushPage();
-
         // Return split result for parent to handle
         return new SplitResult
         {
@@ -1310,6 +1299,8 @@ internal sealed unsafe class TemporalQuadIndex : IQuadIndex
                 break;
             insertPos++;
         }
+
+        _file.BeforeChange(page->PageId);
 
         // Check if page is full - need to split
         if (page->EntryCount >= NodeDegree)
@@ -1333,13 +1324,6 @@ internal sealed unsafe class TemporalQuadIndex : IQuadIndex
 
         page->EntryCount++;
 
-        // Update parent pointer of the new child
-        var childPage = GetPage(rightChildPageId);
-        childPage->ParentPageId = page->PageId;
-        _file.FlushPage();
-
-        _file.FlushPage();
-
         return default; // No split
     }
 
@@ -1352,7 +1336,6 @@ internal sealed unsafe class TemporalQuadIndex : IQuadIndex
         newPage->PageId = newPageId;
         newPage->IsLeaf = false;
         newPage->EntryCount = 0;
-        newPage->ParentPageId = page->ParentPageId;
         newPage->NextLeaf = 0; // Will be set to leftmost child of right page
 
         // Split entries at midpoint
@@ -1374,20 +1357,6 @@ internal sealed unsafe class TemporalQuadIndex : IQuadIndex
         newPage->EntryCount = (short)(page->EntryCount - midPoint - 1);
         page->EntryCount = (short)midPoint;
 
-        // Update parent pointers for moved children
-        // Update leftmost child of new page
-        var leftmostChild = GetPage(newPage->NextLeaf);
-        leftmostChild->ParentPageId = newPageId;
-        _file.FlushPage();
-
-        for (int i = 0; i < newPage->EntryCount; i++)
-        {
-            var childId = newPage->GetEntry(i).ChildOrValue;
-            var child = GetPage(childId);
-            child->ParentPageId = newPageId;
-            _file.FlushPage();
-        }
-
         // Insert the new key into the appropriate page
         if (CompareKeys(in key, in promotedKey) < 0)
         {
@@ -1397,9 +1366,6 @@ internal sealed unsafe class TemporalQuadIndex : IQuadIndex
         {
             InsertIntoInternal(newPage, key, rightChildPageId);
         }
-
-        _file.FlushPage();
-        _file.FlushPage();
 
         // Return split result for parent to handle
         return new SplitResult

@@ -16,6 +16,7 @@
     <IsPackable>false</IsPackable>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>MercuryCrashTarget</AssemblyName>
     <RootNamespace>Canyala.Mercury.CrashTarget</RootNamespace>
   </PropertyGroup>

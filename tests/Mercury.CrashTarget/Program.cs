@@ -27,10 +27,16 @@
 //                  change of M4, and repeat some that change nothing, then the process is killed. <count> is not
 //                  used by these two modes. See States below.
 //
+//   index-change   ADR-058 D8: <storePath>/index is one index file, <tag> its profile and the change to make, as in
+//                  Graph:SplitsALeaf (see IndexOperation), and <count> the part of the file, in pages of the operating
+//                  system, at whose first write the process dies.
+//   index-put-back The same file after such a death, and the process dies while it puts the pages back.
+//
 // Each step prints one line on stdout, so a test can tell how far the target got.
 
 using System.Diagnostics;
 using Canyala.Mercury.Abstractions;
+using Canyala.Mercury.CrashTarget;
 using Canyala.Mercury.Storage;
 
 if (args.Length < 4)
@@ -44,6 +50,23 @@ var storePath = args[1];
 var tag = args[2];
 var count = int.Parse(args[3], System.Globalization.CultureInfo.InvariantCulture);
 var delayMs = args.Length > 4 ? int.Parse(args[4], System.Globalization.CultureInfo.InvariantCulture) : 0;
+
+if (mode is "index-change" or "index-put-back")
+{
+    var profile = Enum.Parse<StoreProfile>(tag.Split(':')[0]);
+    var change = Enum.Parse<IndexOperation.Change>(tag.Split(':')[1]);
+    var path = Path.Combine(storePath, "index");
+    var asFound = File.ReadAllBytes(path);
+    var index = new IndexOperation(path, profile, change);
+    // The open has put the pages back: make the file as it was found, to do that again with the part read-only.
+    if (mode == "index-put-back") index.Overwrite(asFound);
+    unsafe { DeathAtAWrite.To(index.Start + (long)count * Environment.SystemPageSize); }
+    Say("opened");
+    if (mode == "index-put-back") index.ReadHeaderAgain();
+    else index.Do(change);
+    Say("changed");
+    return 3; // not reached when the change writes to that part
+}
 
 if (mode is "periods-first" or "periods-killed")
 {
