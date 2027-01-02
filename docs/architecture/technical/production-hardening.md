@@ -75,8 +75,11 @@ SELECT ?city ?name WHERE {
 
 **Features:**
 - Case-insensitive matching with Unicode case-folding (supports Swedish å, ä, ö)
-- ADR-024: Trigram pre-filtering at scan level — `MultiPatternScan` restricts enumerator to candidate object atoms, reducing text:match from O(N) to O(k × log N)
-- Selectivity-based fallback: candidate sets > 10,000 revert to brute-force scan
+- ADR-024: the index narrows the scan — a literal that lacks the searched letters is skipped before its text is read. The FILTER then compares the text of what is left
+- The index narrows only when the match must be true for the FILTER to keep a row: `text:match(?v, "constant")` alone, or first of conditions joined by `&&`, with no `||` and no backslash in the constant. Other forms read every row, and give the same answer
+- Three letters that are in 4,096 literals or more narrow nothing: their list is full. The other letters of the search still do
+- IRIs are not in the index. `text:match` reads them one by one, so a search over a predicate with many IRIs is slower
+- Not found yet: a word with one of 21 letters that have two lower-case forms, searched in another case. Greek Σίσυφος is not found by ΣΊΣΥΦΟΣ (ς and σ)
 - Memory-mapped two-file architecture (trigram.hash + trigram.posts)
 - FNV-1a hashing with quadratic probing
 - Alternative `match()` syntax supported

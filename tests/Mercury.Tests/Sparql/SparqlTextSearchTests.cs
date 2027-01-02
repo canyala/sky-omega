@@ -244,6 +244,79 @@ public class SparqlTextSearchTests : IDisposable
 
     #endregion
 
+    #region The index leaves out only what it knows does not match
+
+    [Fact]
+    public void TextMatch_FindsEveryLiteral_WhenMoreShareAWordThanAListOfTheIndexHolds()
+    {
+        // A list of the index takes 4,096 literals. These all share the letters of "observation".
+        const int literals = 4_200;
+        _store.BeginBatch();
+        for (int i = 0; i < literals; i++)
+            _store.AddCurrentBatched($"<http://ex.org/{i}>", "<http://ex.org/note>", $"\"observation {i}\"");
+        _store.AddCurrentBatched("<http://ex.org/last>", "<http://ex.org/note>", "\"observation of a zebra\"");
+        _store.CommitBatch();
+
+        Assert.Equal(literals + 1, ExecuteQueryCount(
+            @"SELECT ?s WHERE { ?s <http://ex.org/note> ?note . FILTER(text:match(?note, ""observation"")) }"));
+
+        // The last one came after the lists of "observation" were full, and is found by its other letters too.
+        Assert.Equal(1, ExecuteQueryCount(
+            @"SELECT ?s WHERE { ?s <http://ex.org/note> ?note . FILTER(text:match(?note, ""observation of a zebra"")) }"));
+    }
+
+    [Fact]
+    public void TextMatch_FindsAnIri_WhenALiteralMatchesToo()
+    {
+        // The index holds literals. text:match reads an IRI's text as well.
+        AddTriple("<http://ex.org/a>", "<http://ex.org/about>", "\"notes on the debugger\"");
+        AddTriple("<http://ex.org/b>", "<http://ex.org/about>", "<http://ex.org/debugger/page>");
+        AddTriple("<http://ex.org/c>", "<http://ex.org/about>", "<http://ex.org/other/page>");
+
+        Assert.Equal(2, ExecuteQueryCount(
+            @"SELECT ?s WHERE { ?s <http://ex.org/about> ?o . FILTER(text:match(?o, ""debugger"")) }"));
+    }
+
+    [Theory]
+    [InlineData(@"text:match(?name, ""Stock"") = false", 3)]
+    [InlineData(@"(text:match(?name, ""Stock"")) = false", 3)]
+    [InlineData(@"(text:match(?name, ""Stock"") && true) = false", 3)]
+    [InlineData(@"text:match(?name, ""Stock"") != true", 3)]
+    [InlineData(@"text:match(?name, ""Stock"") = true", 1)]
+    [InlineData(@"text:match(?name, ""Stock"") && ?city != <http://ex.org/malmo>", 1)]
+    [InlineData(@"(text:match(?name, ""Stock"") && (?city != <http://ex.org/malmo>))", 1)]
+    [InlineData(@"((text:match(?name, ""Stock"")))", 1)]
+    public void TextMatch_InsideALargerCondition_KeepsTheRowsTheConditionKeeps(string condition, int cities)
+    {
+        Assert.Equal(cities, ExecuteQueryCount(
+            $"SELECT ?city WHERE {{ ?city <http://ex.org/name> ?name . FILTER({condition}) }}"));
+    }
+
+    [Fact]
+    public void TextMatch_ForATextWithAQuote_FindsIt()
+    {
+        // The query writes the quote as \", and the store holds the text itself. The second literal has the letters
+        // of the query as it is written, with the backslash.
+        AddTriple("<http://ex.org/a>", "<http://ex.org/said>", "\"say \"hello\" to them\"");
+        AddTriple("<http://ex.org/b>", "<http://ex.org/said>", "\"say \\ and no more\"");
+
+        Assert.Equal(1, ExecuteQueryCount(
+            @"SELECT ?s WHERE { ?s <http://ex.org/said> ?o . FILTER(text:match(?o, ""say \""hello"")) }"));
+    }
+
+    [Fact]
+    public void TextMatch_ForATextWithATab_FindsIt()
+    {
+        // The query writes the tab as \t. The second literal holds a backslash and a t.
+        AddTriple("<http://ex.org/a>", "<http://ex.org/row>", "\"one\ttwo\"");
+        AddTriple("<http://ex.org/b>", "<http://ex.org/row>", "\"one\\ttwo\"");
+
+        Assert.Equal(1, ExecuteQueryCount(
+            @"SELECT ?s WHERE { ?s <http://ex.org/row> ?o . FILTER(text:match(?o, ""one\ttwo"")) }"));
+    }
+
+    #endregion
+
     #region ADR-024: Trigram Pre-Filtering Verification
 
 #if DEBUG

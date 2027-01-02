@@ -57,7 +57,8 @@ internal sealed unsafe class TrigramIndex : IDisposable
     // Minimum text length to index (texts < 3 chars have no trigrams)
     private const int MinTextLength = 3;
 
-    // Maximum posting list size before compaction (4096 atom IDs per trigram)
+    // How many atom IDs a posting list takes. An atom that comes when the list is full is not added to it, so a full
+    // list does not say which atoms have its trigram: a search is not narrowed by it.
     private const int MaxPostingListSize = 4096;
 
     // Initial posting list capacity (pre-allocated slots per trigram)
@@ -348,10 +349,14 @@ internal sealed unsafe class TrigramIndex : IDisposable
     /// Query the index for candidate atom IDs that may match the search query.
     /// </summary>
     /// <param name="searchQuery">The search query text.</param>
-    /// <returns>List of candidate atom IDs. May contain false positives.</returns>
+    /// <returns>
+    /// The atoms that may match: every indexed atom that matches is among them, and others can be. Empty when the
+    /// index has nothing to narrow the search by: the query is too short, every one of its trigrams is in more atoms
+    /// than a list takes, or no atom has them all.
+    /// </returns>
     /// <remarks>
-    /// Results should be verified with actual string matching in the FILTER evaluation.
-    /// The trigram index provides pre-filtering to reduce the search space.
+    /// The FILTER compares the text itself. Only atoms given to <see cref="IndexAtom"/> are known here, which are
+    /// literals: an IRI is never among the candidates, and may match all the same.
     /// </remarks>
     public List<long> QueryCandidates(ReadOnlySpan<char> searchQuery)
     {
@@ -378,7 +383,8 @@ internal sealed unsafe class TrigramIndex : IDisposable
 
         foreach (var trigram in queryTrigrams)
         {
-            var postingList = GetPostingList(trigram);
+            if (GetPostingList(trigram) is not { } postingList)
+                continue; // a full list: it leaves no atom out
 
             if (candidates == null)
             {
@@ -432,7 +438,7 @@ internal sealed unsafe class TrigramIndex : IDisposable
             // Check if atom appears in ALL trigram posting lists
             foreach (var trigram in queryTrigrams)
             {
-                if (!PostingListContains(trigram, atomId))
+                if (!PostingListAllows(trigram, atomId))
                     return false;
             }
 
@@ -595,7 +601,7 @@ internal sealed unsafe class TrigramIndex : IDisposable
         if (count >= capacity)
         {
             if (count >= MaxPostingListSize)
-                return; // Skip - at maximum size
+                return; // full: from now on the list narrows no search
 
             // Allocate new list with double capacity
             var newCapacity = Math.Min(capacity * 2, MaxPostingListSize);
@@ -637,9 +643,10 @@ internal sealed unsafe class TrigramIndex : IDisposable
     }
 
     /// <summary>
-    /// Get posting list for a trigram.
+    /// The atoms that have a trigram, or null when its list is full: atoms that came later have it too and are not in
+    /// the list.
     /// </summary>
-    private List<long> GetPostingList(uint trigram)
+    private List<long>? GetPostingList(uint trigram)
     {
         var result = new List<long>();
         var hash = ComputeTrigramHash(trigram);
@@ -660,6 +667,9 @@ internal sealed unsafe class TrigramIndex : IDisposable
             {
                 var offset = entry.PostingOffset;
                 var count = *(int*)(_postingPtr + offset);
+                if (count >= MaxPostingListSize)
+                    return null;
+
                 // Skip capacity field (sizeof(int)) to get to atom IDs
                 var atomsPtr = (long*)(_postingPtr + offset + sizeof(int) + sizeof(int));
 
@@ -676,9 +686,9 @@ internal sealed unsafe class TrigramIndex : IDisposable
     }
 
     /// <summary>
-    /// Check if posting list contains a specific atom ID.
+    /// Whether an atom may have a trigram: it is in the trigram's list, or the list is full.
     /// </summary>
-    private bool PostingListContains(uint trigram, long atomId)
+    private bool PostingListAllows(uint trigram, long atomId)
     {
         var hash = ComputeTrigramHash(trigram);
         var bucket = (int)((ulong)hash % (ulong)HashTableBuckets);
@@ -698,6 +708,9 @@ internal sealed unsafe class TrigramIndex : IDisposable
             {
                 var offset = entry.PostingOffset;
                 var count = *(int*)(_postingPtr + offset);
+                if (count >= MaxPostingListSize)
+                    return true;
+
                 // Skip capacity field (sizeof(int)) to get to atom IDs
                 var atomsPtr = (long*)(_postingPtr + offset + sizeof(int) + sizeof(int));
 

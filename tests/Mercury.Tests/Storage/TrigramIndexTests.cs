@@ -459,5 +459,40 @@ public class TrigramIndexTests : IDisposable
         Assert.Equal(100, candidates.Count);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AFullList_LeavesNoAtomOut_AndTheOtherLettersStillNarrow(bool filledByARebuild)
+    {
+        // A list takes 4,096 atoms, and an atom that comes after that is in no list of those letters. So a full list
+        // does not say which atoms have its letters.
+        const int fills = 4_096;
+        var path = GetIndexPath();
+        using (var index = new TrigramIndex(path))
+        {
+            if (filledByARebuild)
+            {
+                var atoms = new long[fills + 1];
+                for (int i = 0; i < atoms.Length; i++) atoms[i] = i + 1;
+                index.AppendBatch(((uint)'t' << 16) | ((uint)'e' << 8) | 's', atoms);
+            }
+            else
+            {
+                for (int i = 1; i <= fills + 1; i++)
+                    index.IndexAtom(i, Encoding.UTF8.GetBytes("\"tes\""));
+            }
+            index.IndexAtom(fills + 2, Encoding.UTF8.GetBytes("\"tes zebra\""));
+            index.IndexAtom(fills + 3, Encoding.UTF8.GetBytes("\"zebra\""));
+            index.Flush();
+        }
+
+        // The same after the store was closed and opened: the list is full in the file.
+        using var opened = new TrigramIndex(path);
+        Assert.Empty(opened.QueryCandidates("tes"));                                     // nothing is ruled out
+        Assert.Equal([fills + 2L], opened.QueryCandidates("tes zebra"));
+        Assert.True(opened.IsCandidateMatch(fills + 1, "tes"));
+        Assert.False(opened.IsCandidateMatch(fills + 1, "zebra"));
+    }
+
     #endregion
 }

@@ -3741,7 +3741,10 @@ public struct ResultEnumerator
     /// <param name="cursor">A cursor of the index the read uses, at its start.</param>
     /// <param name="order">Where subject, predicate and object are in a row of that index.</param>
     /// <param name="atoms">The store's atoms.</param>
-    /// <param name="candidateObjectAtomIds">When given, only rows whose object is one of these atoms are returned.</param>
+    /// <param name="candidateObjectAtomIds">
+    /// When given, a row whose object is a literal is returned only when the literal is one of these atoms. Another
+    /// object is returned always: the text index that names the candidates knows literals only.
+    /// </param>
     internal ResultEnumerator(
         QuadIndexCursor cursor,
         TermOrder order,
@@ -3765,7 +3768,7 @@ public struct ResultEnumerator
         if (_candidateObjectAtomIds is null)
             return _cursor.MoveNext();
 
-        // Candidate-filtered iteration: skip non-candidate objects at atom-ID level
+        // Candidate-filtered iteration: skip literals that are not candidates, at atom-ID level
         // (before expensive UTF-8 → UTF-16 string decode)
         while (_cursor.MoveNext())
         {
@@ -3776,11 +3779,13 @@ public struct ResultEnumerator
                 _ => _cursor.Tertiary
             };
 
-            if (_candidateObjectAtomIds.Contains(objectAtomId))
+            if (_candidateObjectAtomIds.Contains(objectAtomId) || !IsLiteral(_atoms.GetAtomSpan(objectAtomId)))
                 return true;
         }
         return false;
     }
+
+    private static bool IsLiteral(ReadOnlySpan<byte> term) => term.Length > 0 && term[0] == (byte)'"';
 
     /// <summary>The quad the enumerator is at. Its text is valid until the next <see cref="MoveNext"/>.</summary>
     public ResolvedQuad Current

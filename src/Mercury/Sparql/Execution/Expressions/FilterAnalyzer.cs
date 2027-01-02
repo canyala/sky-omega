@@ -101,16 +101,21 @@ internal static class FilterAnalyzer
 
     /// <summary>
     /// Read <c>text:match(?var, "constant")</c> (or <c>match(…)</c>) from a FILTER expression span, with or without
-    /// its enclosing parentheses. Returns the variable name without '?' and the constant without quotes.
+    /// its enclosing parentheses, when it is the whole expression or the first of its conditions joined by
+    /// <c>&amp;&amp;</c>. Returns the variable name without '?' and the constant without quotes.
     /// </summary>
+    /// <remarks>
+    /// Only then must the match be true for the FILTER to keep a row. In <c>text:match(?o, "x") = false</c> the rows
+    /// that match are the ones to leave out.
+    /// </remarks>
     private static bool TryReadTextMatch(ReadOnlySpan<char> expr, out ReadOnlySpan<char> varName, out string searchTerm)
     {
         varName = default;
         searchTerm = "";
 
         var inner = expr.Trim();
-        if (inner.Length > 0 && inner[0] == '(')
-            inner = inner.Slice(1).Trim();
+        while (IsEnclosedInParentheses(inner))
+            inner = inner.Slice(1, inner.Length - 2).Trim();
 
         int funcStart;
         if (inner.StartsWith("text:match(", StringComparison.Ordinal))
@@ -144,9 +149,40 @@ internal static class FilterAnalyzer
         if (strEnd >= args.Length)
             return false;
 
+        // A backslash escapes what follows it, a quote too: the text it stands for is not read here.
+        if (args.Slice(strStart, strEnd - strStart).Contains('\\'))
+            return false;
+
+        var afterConstant = args.Slice(strEnd + 1).TrimStart();
+        if (afterConstant.Length == 0 || afterConstant[0] != ')')
+            return false;
+        var afterCall = afterConstant.Slice(1).TrimStart();
+        if (afterCall.Length > 0 && !afterCall.StartsWith("&&", StringComparison.Ordinal))
+            return false;
+
         varName = args.Slice(1, varEnd - 1);
         searchTerm = args.Slice(strStart, strEnd - strStart).ToString();
         return true;
+    }
+
+    /// <summary>True if the expression's first character is '(' and its last is the ')' that closes it.</summary>
+    private static bool IsEnclosedInParentheses(ReadOnlySpan<char> expr)
+    {
+        if (expr.Length < 2 || expr[0] != '(')
+            return false;
+        int depth = 0;
+        for (int i = 0; i < expr.Length; i++)
+        {
+            char c = expr[i];
+            if (c == '"' || c == '\'')
+            {
+                char q = c; i++;
+                while (i < expr.Length && expr[i] != q) { if (expr[i] == '\\') i++; i++; }
+            }
+            else if (c == '(') depth++;
+            else if (c == ')' && --depth == 0) return i == expr.Length - 1;
+        }
+        return false;
     }
 
     #endregion

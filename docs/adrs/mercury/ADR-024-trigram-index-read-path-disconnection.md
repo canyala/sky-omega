@@ -166,6 +166,24 @@ This is the same epistemics as ADR-022: the test doesn't measure "is it faster" 
 3. The existing object-bearing indexes gain a new consumer — candidate-driven point lookups. This validates the four-index architecture: GSPO for subject-leading, GPOS for predicate-leading, GOSP for object-leading, TGSP for time-leading. Full-text search is object-constrained, but the best probe path still depends on which other terms are bound
 4. **DrHook relevance:** This is the second bug in the "correct results, wrong complexity class" category. Both ADR-022 and ADR-024 are invisible to correctness tests. DrHook's runtime inspection capability — observing actual execution paths, measuring scan ranges, counting filter evaluations — is the detection method that would catch this class of bug systematically. These two ADRs are the empirical case for DrHook's third discipline: compile, test, **inspect**
 
+## Correction, 2027-01-02: what the index may leave out
+
+"No false negatives" did not hold. In four cases the index left out rows that match, with no error:
+
+1. **A full list.** A list takes 4,096 atoms, and an atom that came later was in no list of those letters. A full list
+   now narrows nothing, in existing stores too, with no rebuild.
+2. **An IRI.** The index holds literals, and `text:match` reads an IRI's text as well. When a literal matched, the
+   matching IRIs were left out. Only literals are now left out by the index.
+3. **A match that need not be true**, as in `text:match(?o, "x") = false`. The index is now used only when the match is
+   the whole FILTER or the first of its conditions joined by `&&`.
+4. **A backslash in the searched text.** It was looked up as written and not as the text it stands for. Such a search
+   now reads every row.
+
+The selectivity-based fallback (required change 3) was never built.
+
+One case is left: 21 letters have two lower-case forms, the Greek ς and σ among them. The index keeps them apart and
+the FILTER does not, so a word with such a letter can be missed when it is searched in another case.
+
 ## Related
 
 - **ADR-022** — TGSP index: same failure category (write cost paid, read benefit absent, tests pass)

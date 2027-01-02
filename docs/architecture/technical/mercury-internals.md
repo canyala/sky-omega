@@ -10,7 +10,7 @@ Detailed technical reference for Mercury's storage, durability, concurrency, and
 | `TemporalQuadIndex` | Cognitive B+Tree index: each entry a period of a quad, with its memorized and forgotten times (GSPO, GPOS, GOSP, TGSP) |
 | `AtomStore`    | String interning with memory-mapped storage                            |
 | `BTreeFile`    | The file a B+Tree index lives in: mapped in extents, grows by adding one ([ADR-063](../../adrs/mercury/ADR-063-an-index-file-grows-by-extents.md)) |
-| `TrigramIndex` | Full-text search via trigram inverted index (opt-in)                   |
+| `TrigramIndex` | Full-text search via trigram inverted index                            |
 
 ## The Log
 
